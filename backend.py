@@ -111,7 +111,7 @@ import urllib.error
 import uuid
 from typing import Callable, Dict, List, Optional
 
-from app_kit import App, AppError, Caller, Instance, Response, ToolResult, context_stream
+from application_layer.app_kit import App, AppError, Caller, Instance, Response, ToolResult, context_stream
 
 from . import client as slack
 from .mrkdwn import plain

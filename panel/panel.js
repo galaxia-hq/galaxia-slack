@@ -35,7 +35,7 @@ nodes from its text (`render`), never as HTML; links go out only to http, https 
     s.setAttribute("aria-hidden", "true");
     return s;
   }
-  function el(...a) { return window.agKit.el(...a); }   // the panels' kit (app_kit/js/kit.js)
+  function el(...a) { return window.agKit.el(...a); }   // the panels' kit (application_layer/app_kit/js/kit.js)
   const keep = {
     get(k, d) { try { const v = localStorage.getItem(`slack:${ag.instance}:${k}`); return v === null ? d : JSON.parse(v); } catch { return d; } },
     set(k, v) { try { localStorage.setItem(`slack:${ag.instance}:${k}`, JSON.stringify(v)); } catch { /* storage off: kept for now only */ } },
