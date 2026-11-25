@@ -6,7 +6,6 @@ import os
 import unittest
 import unittest.mock
 
-from application_layer.dashboard import app_schedules
 from application_layer.testing import NOW, Dashboard, HomeBase, until
 
 from fake_slack import FOLDER
@@ -67,8 +66,7 @@ class DashboardTest(HomeBase):
 
     def test_the_line_schedule_keeps_the_line_up_in_its_process_with_no_panel_open(self):
         self.ask("POST", "connect", {"user_token": "xoxp-1", "app_token": "xapp-1", "wait": True})
-        state = os.path.join(self.tmp.name, "schedules.json")
-        s = app_schedules.Schedules(self.d.host, path=state, clock=lambda: NOW, threads=False, gatherers=lambda: ["g"])
+        s = self.d.schedules()                                                   # as the dashboard runs them
         s.tick(NOW)                                                              # first seen: from its next time on
         self.assertIn("slack/line", s.tick(NOW + 61))
         self.assertTrue(s.state["slack/line"]["last"]["ok"], s.state["slack/line"])
