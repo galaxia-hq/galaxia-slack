@@ -1,7 +1,8 @@
-"""The Slack app's backend (app.toml), a process of its own written with galaxia_app (`python -m galaxia_app.run
-backend:SlackApp`, in this folder, on its own environment's Python: requirements.txt, slack_sdk): the user's Slack in a
-panel of the dashboard, new messages as they are sent, and replies that agents draft and only the user sends. What it
-asks of the dashboard it asks through the `galaxia` object, bound to an instance (`_Dashboard`: self.host).
+"""Slack's backend: a plain program, run as its manifest says (`python -m galaxia_slack.backend`, in the app's folder,
+on its own environment's Python: pyproject.toml, slack_sdk) -- `setup(galaxia)` registers what it answers on the
+`galaxia` object (connect()'s, or a test's FakeGalaxia's), then `galaxia.run()` serves it: the user's Slack in a panel
+of the dashboard, new messages as they are sent, and replies that agents draft and only the user sends. What it asks of
+the dashboard it asks of the `galaxia` object, bound to an instance (galaxia.at).
 
 One line to Slack serves every gatherer (client.py: the user's own Slack app's tokens, kept in the app's data folder),
 and one cache (store.py: slack.db there). Each gatherer has one instance -- its panel -- and the agents attached to it.
@@ -46,16 +47,17 @@ too (_check_missed), and what came in the last CHECK_BACK seconds in a conversat
 kept is fetched and taken as if it had come on the line -- told, notified, popped up --, and the line made again (at
 most every REMAKE_EVERY seconds). One search a minute.
 
-The line is the HOME's it was connected in (credentials.json keeps that home): Slack hands each message to only one of
-the connections on an app's tokens, so a copy of the home (a test's, a backup's) that opened its own would take the
-user's messages from the dashboard they use. A copy gets no line -- its panel reads Slack, says it is a copy and shows
-new messages as a conversation is opened (status "copied") -- until the user connects it again there. Tokens kept
-before homes were (none named) are DEFAULT_HOME's, and taken as a copy's anywhere else.
+The line is the HOME's it was connected in (credentials.json keeps that home: data.home's): Slack hands each message to
+only one of the connections on an app's tokens, so a copy of the home (a test's, a backup's) that opened its own would
+take the user's messages from the dashboard they use. A copy gets no line -- its panel reads Slack, says it is a copy
+and shows new messages as a conversation is opened (status "copied") -- until the user connects it again there. Tokens
+kept before homes were (none named) are DEFAULT_HOME's, and taken as a copy's anywhere else.
 
 What the user and agents did is recorded in the gatherer as the app's own events (slack.drafted, slack.sent,
 slack.discarded), which no model is shown. Slack's own history stays in the cache, not in the gatherer.
 
-The panel's routes (on the app's origin, /api/...):
+Its panel's requests, each a route (the panel's galaxia.request; what it refuses, the library's errors by kind: Invalid
+400, Refused 403, NotFound 404, Gone 500):
 
     GET  state                      {setup, settings, me, team, conversations (with unread), users, drafts}
     GET  history?conversation=&before=   {messages, more}: the newest 50 (before `before`), oldest first
@@ -82,7 +84,8 @@ The panel's routes (on the app's origin, /api/...):
     POST react {conversation, ts, name, on}   the user's reaction added or taken off
     GET  file?id=&v=thumb|full&dl=  a shared file (its preview), fetched from Slack once and kept (FILES_KEEP bytes in
                                     all, the oldest let go); `dl` to save it
-    POST upload?name=  (the file's bytes)   a file to share, kept until sent -> {id}; POST send {..., files: [id]}
+    POST upload?name=  (the file's bytes: a raw route)   a file to share, kept until sent -> {id}; POST send {...,
+                                    files: [id]}
     POST unread {conversation, ts}  the conversation marked unread from that message on, in Slack too
     GET  channels                   {channels}: the workspace's public channels, to browse; POST join / leave
                                     {conversation}
@@ -119,12 +122,12 @@ import urllib.error
 import uuid
 from typing import Callable, Dict, List, Optional
 
-from galaxia_app import App, Caller, GalaxiaError, Instance, Response, ToolResult
-from galaxia_app.events import context_stream
+from galaxia_app import Caller, GalaxiaError, Gone, Here, Instance, Invalid, NotFound, Refused, Response, ToolResult, \
+    connect
 
-import client as slack
-from mrkdwn import plain
-from store import Store
+from galaxia_slack import client as slack
+from galaxia_slack.mrkdwn import plain
+from galaxia_slack.store import Store
 
 FAKE_ENV = "SLACK_FAKE"         # module:Class of a fake Slack, for the app's own tests (module doc)
 STREAM = "Slack"
@@ -132,7 +135,7 @@ VIEW_SETTLE = 2.0   # seconds a conversation (or thread) stays open in the panel
 CREDENTIALS = "credentials.json"
 DEFAULT_HOME = "~/.ag"         # ag's home when AG_HOME isn't set (ag/cli/config.py): tokens kept there unnamed are its
 TELL = ("all", "mentions", "none")
-MANIFEST_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "slack_app_manifest.json")
+MANIFEST_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "slack_app_manifest.json")
 REFRESH_EVERY = 300.0          # seconds between re-reads of the conversations list (joins, leaves, renames)
 RECENT_DAYS = 14               # how far back the panel's Recent list looks
 CATCH_UP = 40                  # at most this many conversations' missed messages fetched after (re)connecting
@@ -182,65 +185,6 @@ NOT_NEWS = ("channel_join", "channel_leave", "group_join", "group_leave", "chann
             "channel_name", "group_topic", "group_purpose", "group_name", "pinned_item", "unpinned_item")
 
 
-class AppError(Exception):
-    """A refusal: what the user (or an agent) is told; `status`, the panel's request's."""
-
-    def __init__(self, message: str, status: int = 400):
-        super().__init__(message)
-        self.status = status
-
-
-#: A refusal's kind (galaxia_app's errors) as a request's status.
-STATUS = {"refused": 403, "not_found": 404, "invalid": 400, "gone": 502}
-
-
-class _Dashboard:
-    """What the backend asks of the dashboard, by instance (galaxia_app's Instance): the `galaxia` object's calls, bound
-    to it (galaxia.at) -- its instances in every group, each one's agents, panels, events and notices, and the app's
-    data folder; a call refused or failed raised as AppError, as the rest of the backend takes one."""
-
-    def __init__(self, galaxia):
-        self.galaxia = galaxia
-        self._folder: Optional[str] = None
-
-    def _do(self, fn, *args):
-        try:
-            return fn(*args)
-        except GalaxiaError as exc:
-            raise AppError(str(exc), STATUS.get(exc.kind, 500)) from None
-
-    def folder(self) -> str:
-        if self._folder is None:
-            self._folder = self._do(self.galaxia.data.folder)
-        return self._folder
-
-    def instances(self) -> List[Instance]:
-        """Its instances open, in every group; none while the dashboard can't be asked (its connection gone)."""
-        try:
-            return [Instance.from_dict(d) for d in self.galaxia.instances.list()]
-        except GalaxiaError:
-            return []
-
-    def attached(self, instance: Instance) -> List[str]:
-        return list(self._do(self.galaxia.at(instance).agents.attached))
-
-    def insert(self, instance: Instance, events: List[dict], channel: Optional[str] = None) -> None:
-        self._do(self.galaxia.at(instance).events.insert, events, channel)
-
-    def tell_panel(self, instance: Instance, message: dict) -> None:
-        self._do(self.galaxia.at(instance).panels.tell, message)
-
-    def panels(self, instance: Instance) -> int:
-        return int(self._do(self.galaxia.at(instance).panels.count) or 0)
-
-    def notify(self, instance: Instance, title: str, text: str = "", key: Optional[str] = None, show=("ag",),
-               where: Optional[dict] = None) -> str:
-        return self._do(self.galaxia.at(instance).notices.send, title, text, key, list(show), where)
-
-    def clear_notice(self, instance: Instance, which: str) -> None:
-        self._do(self.galaxia.at(instance).notices.clear, which)
-
-
 def _fake_client():
     """The fake Slack SLACK_FAKE names, if it names one -- "<module or a .py file's path>:<class>" -- made in
     client.Client's place."""
@@ -259,17 +203,231 @@ def _fake_client():
     return getattr(got, cls)
 
 
-class SlackApp(App):
-    def __init__(self, make_client: Optional[Callable[[str, str], "slack.Client"]] = None):
+def setup(galaxia, make_client: Optional[Callable[[str, str], "slack.Client"]] = None) -> "Slack":
+    """Slack's handlers, registered on `galaxia`, then connected with the tokens kept -> what it keeps (Slack), for its
+    program to stop and a test to look into. `make_client`: Slack's client, a test's own (else SLACK_FAKE's, else
+    client.Client)."""
+    app = Slack(galaxia, make_client)
+
+    @galaxia.instances.on_open
+    def opened(here, args):
+        return {"title": "Slack"}
+
+    @galaxia.schedules.on("line")
+    def line(due):
+        app.keep_line()
+
+    @galaxia.agents.on_attached
+    @galaxia.agents.on_detached
+    def agents_changed(here, channel):
+        """An agent attached to an instance, or detached: its panels told who works with Slack now (their agents)."""
+        try:
+            here.panels.tell({"kind": "agents", "attached": here.agents.attached()})
+        except GalaxiaError:
+            pass
+
+    # -- its agents' tools
+
+    @galaxia.tools.handle("read")
+    def read(here, args, caller):
+        if args.get("file"):
+            return app.tool(lambda: app.file_tool(str(args["file"])))
+        return app.tool(lambda: app.read_tool(here.instance, args))
+
+    @galaxia.tools.handle("search")
+    def search_tool(here, args, caller):
+        return app.tool(lambda: app.search_tool(args))
+
+    @galaxia.tools.handle("draft")
+    def draft_tool(here, args, caller):
+        return app.tool(lambda: app.draft_tool(here.instance, args, caller))
+
+    # -- its panel's requests (module doc)
+
+    @galaxia.requests.get("state")
+    def state(here, q):
+        return app.state()
+
+    @galaxia.requests.get("history")
+    def history(here, q):
+        return app.history(q.get("conversation", ""), q.get("before", ""), _int(q.get("limit"), 50))
+
+    @galaxia.requests.get("thread")
+    def thread(here, q):
+        return {"messages": app.thread(q.get("conversation", ""), q.get("ts", ""))}
+
+    @galaxia.requests.get("search")
+    def search(here, q):
+        try:
+            return {"messages": app.client().search(q.get("q", ""), 30)}
+        except slack.SlackError as exc:
+            raise Invalid(f"Slack: {exc}") from None
+
+    @galaxia.requests.get("manifest")
+    def manifest(here, q):                                  # (as written: the text the user pastes into Slack)
+        with open(MANIFEST_FILE, encoding="utf-8") as f:
+            return Response.text(f.read())
+
+    @galaxia.requests.get("permalink")
+    def permalink(here, q):
+        try:
+            return {"url": app.client().permalink(q.get("conversation", ""), q.get("ts", ""))}
+        except slack.SlackError as exc:
+            raise Invalid(f"Slack: {exc}") from None
+
+    @galaxia.requests.get("members")
+    def members(here, q):
+        return {"members": app.members(q.get("conversation", ""))}
+
+    @galaxia.requests.get("scheduled")
+    def scheduled(here, q):
+        try:
+            return {"scheduled": app.client().scheduled(q.get("conversation", ""))}
+        except slack.SlackError as exc:
+            raise Invalid(f"Slack: {exc}") from None
+
+    @galaxia.requests.get("file")
+    def file(here, q):
+        path, kind, info = app.fetch_file(q.get("id", ""), q.get("v", "full"))
+        return Response.file_at(path, kind, filename=info.get("name") or "file", download=bool(q.get("dl")))
+
+    @galaxia.requests.get("channels")
+    def channels(here, q):
+        return {"channels": app.channels()}
+
+    @galaxia.requests.get("pins")
+    def pins(here, q):
+        try:
+            return {"messages": app.client().pins(q.get("conversation", ""))}
+        except slack.SlackError as exc:
+            raise Invalid(f"Slack: {_why(exc)}") from None
+
+    @galaxia.requests.get("threads")
+    def threads(here, q):
+        app.look("threads")
+        return {"threads": app.threads()}
+
+    @galaxia.requests.get("activity")
+    def activity(here, q):
+        app.look("activity")
+        return {"items": app.activity(), "seen": _num(app.store.setting("activity_seen", 0))}
+
+    @galaxia.requests.post("view")
+    def view(here, ask):
+        app.viewed(here.instance, _object(ask))
+        return {"ok": True}
+
+    @galaxia.requests.post("read")
+    def read_to(here, ask):
+        app.read_to(str(_object(ask).get("conversation") or ""), str(ask.get("ts") or ""))
+        return {"ok": True}
+
+    @galaxia.requests.post("unread")
+    def unread(here, ask):
+        return app.unread_from(str(_object(ask).get("conversation") or ""), str(ask.get("ts") or ""))
+
+    @galaxia.requests.post("notified")
+    def notified(here, ask):
+        app.notified(str(_object(ask).get("conversation") or ""), str(ask.get("thread") or ""))
+        return {"ok": True}
+
+    @galaxia.requests.post("send")
+    def send(here, ask):
+        return {"message": app.sent_by_user(here.instance, _object(ask))}
+
+    @galaxia.requests.post("upload", raw=True)
+    def upload(here, data, request):                        # (the file's own bytes, its name in the query)
+        return app.stage(request.query.get("name", ""), data or b"")
+
+    @galaxia.requests.post("draft")
+    def draft(here, ask):
+        return {"draft": app.settle(here.instance, _object(ask))}
+
+    @galaxia.requests.post("edit")
+    def edit(here, ask):
+        ask = _object(ask)
+        return {"message": app.edit(str(ask.get("conversation") or ""), str(ask.get("ts") or ""),
+                                    str(ask.get("text") or ""))}
+
+    @galaxia.requests.post("delete")
+    def delete(here, ask):
+        app.delete(str(_object(ask).get("conversation") or ""), str(ask.get("ts") or ""))
+        return {"ok": True}
+
+    @galaxia.requests.post("schedule")
+    def schedule(here, ask):
+        return {"scheduled": app.schedule(_object(ask))}
+
+    @galaxia.requests.post("unschedule")
+    def unschedule(here, ask):
+        app.unschedule(str(_object(ask).get("conversation") or ""), str(ask.get("id") or ""))
+        return {"ok": True}
+
+    @galaxia.requests.post("react")
+    def react(here, ask):
+        ask = _object(ask)
+        return {"message": app.react(str(ask.get("conversation") or ""), str(ask.get("ts") or ""),
+                                     str(ask.get("name") or ""), ask.get("on") is not False)}
+
+    @galaxia.requests.post("join")
+    def join(here, ask):
+        c = app.join(str(_object(ask).get("conversation") or ""))
+        return {"conversation": {**c, "label": app.label(c)}}
+
+    @galaxia.requests.post("leave")
+    def leave(here, ask):
+        app.leave(str(_object(ask).get("conversation") or ""))
+        return {"ok": True}
+
+    @galaxia.requests.post("recheck")
+    def recheck(here, ask):
+        return {"setup": app.recheck(_object(ask))}
+
+    @galaxia.requests.post("activity_seen")
+    def activity_seen(here, ask):
+        app.activity_seen(_num(_object(ask).get("at")))
+        return {"ok": True}
+
+    @galaxia.requests.post("open")
+    def open_with(here, ask):
+        users = _object(ask).get("users")
+        if not isinstance(users, list):
+            raise Invalid("users: a list of people's ids")
+        c = app.open_with(users)
+        return {"conversation": {**c, "label": app.label(c)}}
+
+    @galaxia.requests.post("connect")
+    def connect_slack(here, ask):
+        return {"setup": app.connect(_object(ask))}
+
+    @galaxia.requests.post("disconnect")
+    def disconnect(here, ask):
+        return {"setup": app.disconnect()}
+
+    @galaxia.requests.post("settings")
+    def settings(here, ask):
+        return {"settings": app.set_settings(_object(ask))}
+
+    app.start()                                             # (its handlers registered first: a call it makes waits)
+    return app
+
+
+class Slack:
+    """What the backend keeps (module doc): the line to Slack (`cl`) and its state, the cache (Store), what each panel
+    has open, the notifications that may be open -- and the `galaxia` object, to reach its instances unasked."""
+
+    def __init__(self, galaxia, make_client: Optional[Callable[[str, str], "slack.Client"]] = None):
+        self.galaxia = galaxia
         self._make = make_client or _fake_client() or slack.Client
-        self.host: Optional[_Dashboard] = None
-        self.store: Optional[Store] = None
+        self.folder = galaxia.data.folder()
+        self.home = os.path.realpath(galaxia.data.home())   # the home it runs in: its tokens', or a copy of it
+        self.store = Store(os.path.join(self.folder, "slack.db"))
         self.cl = None
         self.me: Dict[str, str] = {}
         self.status = "off"          # off | connecting | connected | live-off (no app token) | copied (a copy of
                                      # the home the tokens are of: no line) | disconnected | error
         self.error = ""
-        self._users: Dict[str, dict] = {}
+        self._users: Dict[str, dict] = self.store.users()
         self._refreshed = 0.0
         self._lock = threading.RLock()
         self._gen = 0                # which connection is current: an old one's callbacks are ignored
@@ -299,33 +457,21 @@ class SlackApp(App):
         self._marks: Dict[str, str] = {}                     # conversation -> the read cursor to move Slack's to
         self._mark_timers: Dict[str, threading.Timer] = {}
         self._channels = (0.0, [])                           # (when, the workspace's public channels)
-
-    # -- the dashboard
-
-    def start(self, galaxia) -> None:
-        super().start(galaxia)
-        self.host = _Dashboard(galaxia)
-        galaxia.instances.on_open(self.open)
-        galaxia.requests.handle(lambda here, req: self.request(here.instance if here else None, req.method, req.path,
-                                                               req.query, req.body))
-        galaxia.schedules.on("line", lambda due: self.scheduled("line", due))
-        galaxia.agents.on_attached(self._agents_changed)
-        galaxia.agents.on_detached(self._agents_changed)
-        for tool in ("read", "search", "draft"):
-            galaxia.tools.handle(tool, lambda here, args, caller, tool=tool: self.call(here.instance, tool, args,
-                                                                                      caller))
-        self.store = Store(os.path.join(self.host.folder(), "slack.db"))
-        self._users = self.store.users()
         got = self.store.setting("emoji", {}) or {}
         self._emoji, self._emoji_at = dict(got.get("map") or {}), _num(got.get("at"))
         kept = self.store.setting("noticed", {}) or {}
         self._noticed = {str(k): str(v) for k, v in (kept.items() if isinstance(kept, dict) else ((k, "") for k in kept))}
         self._up_at = _num(self.store.setting("live_at", 0))
+
+    def start(self) -> None:
+        """Connected with the tokens kept, if there are any (in the background)."""
         user, app = self._tokens()
         if user:
             self._connect(user, app)
 
     def stop(self) -> None:
+        """The line closed, nothing told nor marked from now on, the cache closed: the program's end (what follows
+        galaxia.run())."""
         with self._lock:
             cl, self.cl = self.cl, None
             self._gen += 1
@@ -333,31 +479,28 @@ class SlackApp(App):
                 t.cancel()                                  # (nothing told, nor marked, once it has stopped)
         if cl is not None:
             cl.close()
-        if self.store is not None:
-            self.store.close()
+        self.store.close()
 
-    def open(self, here, args: dict) -> dict:
-        return {"title": "Slack"}
-
-    def _agents_changed(self, here, channel: str) -> None:
-        """An agent attached to an instance, or detached: its panels told who works with Slack now (their agents)."""
+    def instances(self) -> List[Here]:
+        """Its instances open, in every group, each bound (galaxia.at); none while the dashboard can't be asked (its
+        connection gone)."""
         try:
-            here.panels.tell({"kind": "agents", "attached": here.agents.attached()})
+            return [self.galaxia.at(i) for i in self.galaxia.instances.list()]
         except GalaxiaError:
-            pass
+            return []
 
     # -- the connection
 
     def _home(self) -> str:
-        """The ag home the app runs in (its folder is <home>/apps/<name>/data), as a real path."""
-        return os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(self.host.folder()))))
+        """The home the dashboard runs on (data.home: a copy of it elsewhere is another), as a real path."""
+        return self.home
 
     def _tokens(self):
         """(user token, app token) -- the app token, which opens the live line, only in the home the tokens were
         connected in: in a copy of it, '' (and `_copy_of` that home). Kept with no home named (before homes were):
         DEFAULT_HOME's, named so now; anywhere else, a copy's."""
         try:
-            with open(os.path.join(self.host.folder(), CREDENTIALS)) as f:
+            with open(os.path.join(self.folder, CREDENTIALS)) as f:
                 got = json.load(f)
             user, app, home = (str(got.get(k) or "") for k in ("user_token", "app_token", "home"))
         except (OSError, ValueError, AttributeError):
@@ -372,7 +515,7 @@ class SlackApp(App):
 
     def _save_tokens(self, user: str, app: str) -> None:
         """The tokens kept, readable by the user only, with the home they are this one's of."""
-        path = os.path.join(self.host.folder(), CREDENTIALS)
+        path = os.path.join(self.folder, CREDENTIALS)
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
             json.dump({"user_token": user, "app_token": app, "home": self._home()}, f)
@@ -648,11 +791,6 @@ class SlackApp(App):
         except Exception:  # noqa: BLE001 - a line that can't say is not one to count on
             return False
 
-    def scheduled(self, schedule: str, due: float) -> Optional[float]:
-        if schedule == "line":
-            self.keep_line()
-        return None
-
     def keep_line(self, now: Optional[float] = None) -> None:
         """The live line kept up (the "line" schedule, every minute): a connection that failed, made again -- not one
         Slack refused the tokens of --, and a line down DOWN_WAIT seconds made again (missed messages fetched); the
@@ -770,11 +908,11 @@ class SlackApp(App):
         self.store.set_setting("emoji", {"at": self._emoji_at, "map": got})
         self._tell_all({"kind": "emoji", "emoji": got})
 
-    def _client(self):
+    def client(self):
         cl = self.cl
         if cl is None:
-            raise AppError("Slack isn't connected: connect it in the Slack panel"
-                           + (f" ({self.error})" if self.error else ""), 409)
+            raise Refused("Slack isn't connected: connect it in the Slack panel"
+                           + (f" ({self.error})" if self.error else ""))
         return cl
 
     def setup(self) -> dict:
@@ -900,13 +1038,13 @@ class SlackApp(App):
         line's own word of it changes nothing."""
         name = str(name or "").strip().strip(":")
         if not name or not re.match(r"^[a-z0-9_+'-]+(::skin-tone-[2-6])?$", name):
-            raise AppError("which emoji: its name, as :name:")
-        cl = self._client()
+            raise Invalid("which emoji: its name, as :name:")
+        cl = self.client()
         try:
             cl.react(cid, ts, name, on)
         except slack.SlackError as exc:
             if str(exc) not in ("already_reacted", "no_reaction"):
-                raise AppError(f"Slack: {_why(exc)}") from None
+                raise Invalid(f"Slack: {_why(exc)}") from None
         m = self.store.message(cid, ts)
         if m is not None:
             try:
@@ -947,15 +1085,18 @@ class SlackApp(App):
         text += self._files_said(m)
         text += f"  [conversation {ch}, ts {m['ts']}" + (f", thread {m['thread_ts']}" if reply else "") + "]"
         author = self.who(m)
-        for inst in self.host.instances():
-            for chan in self.host.attached(inst):
+        for here in self.instances():
+            try:
+                attached = here.agents.attached()
+            except GalaxiaError:
+                continue
+            for chan in attached:
                 if chan == skip:
                     continue
                 try:
-                    self.host.insert(inst, [context_stream(f"{STREAM} {where}", author, text,
-                                                           timestamp=_num(m["ts"]),
-                                                           id=f"slack:{ch}:{m['ts']}:{chan}")], channel=chan)
-                except AppError:
+                    here.agents.tell(text, channel=chan, source=f"{STREAM} {where}", author=author,
+                                     timestamp=_num(m["ts"]), id=f"slack:{ch}:{m['ts']}:{chan}")
+                except GalaxiaError:
                     pass
 
     # -- the user notified
@@ -1003,7 +1144,7 @@ class SlackApp(App):
         at most every QUIET_EVERY seconds while one is open). One open a conversation and kind, and a thread: a newer
         takes its place."""
         what = self._news(ch, m, parent_user)
-        if what is None or self.host is None:
+        if what is None:
             return
         key, now = self._key(ch, m, what), time.time()
         if what == "new" and not caught_up and key in self._noticed and now - self._said.get(key, 0) < QUIET_EVERY:
@@ -1026,12 +1167,12 @@ class SlackApp(App):
             show = ()
         where = {"conversation": ch, "ts": m["ts"], "thread": m["thread_ts"] if reply else ""}
         told = False
-        for inst in self.host.instances():
+        for here in self.instances():
             try:
-                self.host.notify(inst, title, text, key=key, show=show, where=where)
+                here.notices.send(title, text, key, list(show), where)
                 told = True
-            except AppError:
-                pass                                        # (a host that takes none)
+            except GalaxiaError:
+                pass                                        # (a dashboard that takes none)
         if told:
             self._said[key] = now
             self._noticed[key] = m["ts"]
@@ -1053,12 +1194,11 @@ class SlackApp(App):
                 self._unnotice(key)
 
     def _unnotice(self, key: str) -> None:
-        if self.host is not None:
-            for inst in self.host.instances():
-                try:
-                    self.host.clear_notice(inst, key)
-                except AppError:
-                    pass
+        for here in self.instances():
+            try:
+                here.notices.clear(key)
+            except GalaxiaError:
+                pass
         had = self._noticed.pop(key, None) is not None
         self._keep_noticed()
         if had and key.startswith("thread:"):
@@ -1143,7 +1283,7 @@ class SlackApp(App):
             seen = time.time()
             self.store.set_setting("activity_seen", seen)
         return {"threads": sum(1 for k in self._noticed if k.startswith("thread:")),
-                "activity": sum(1 for x in self._activity(30) if x["at"] > seen)}
+                "activity": sum(1 for x in self.activity(30) if x["at"] > seen)}
 
     def _lists(self) -> dict:
         convs = self.store.conversations()
@@ -1155,14 +1295,12 @@ class SlackApp(App):
                           for k, v in self._users.items()}}
 
     def _tell_all(self, message: dict) -> None:
-        if self.host is None:
-            return
         if "unread" in message and "badges" not in message:
             message = {**message, "badges": self._badges()}
-        for inst in self.host.instances():
+        for here in self.instances():
             try:
-                self.host.tell_panel(inst, message)
-            except AppError:
+                here.panels.tell(message)
+            except GalaxiaError:
                 pass
 
     # -- conversations and their messages
@@ -1170,7 +1308,7 @@ class SlackApp(App):
     def view(self, instance: Optional[Instance]) -> Optional[dict]:
         """What the user has open in the instance's panel -- {conversation, thread} as the panel last said -- or None
         when no panel of it is open."""
-        if instance is None or not self.host.panels(instance):
+        if instance is None or not self.galaxia.at(instance).panels.count():
             return None
         return self._views.get(instance.id) or {"conversation": "", "thread": ""}
 
@@ -1217,13 +1355,12 @@ class SlackApp(App):
         self._view_told[instance.id] = key
         text = f"The user opened {self._view_words(c, key[1])} in the Slack panel  [conversation {c['id']}" + \
             (f", thread {key[1]}" if key[1] else "") + "]"
-        now = time.time()
-        for chan in self.host.attached(instance):
+        now, here = time.time(), self.galaxia.at(instance)
+        for chan in here.agents.attached():
             try:
-                self.host.insert(instance, [context_stream(STREAM, "the user", text, timestamp=now,
-                                                           id=f"slack-view:{instance.id}:{now:.6f}:{chan}")],
-                                 channel=chan)
-            except AppError:
+                here.agents.tell(text, channel=chan, source=STREAM, author="the user", timestamp=now,
+                                 id=f"slack-view:{instance.id}:{now:.6f}:{chan}")
+            except GalaxiaError:
                 pass
 
     def find(self, ref: str, instance: Optional[Instance] = None) -> dict:
@@ -1232,14 +1369,14 @@ class SlackApp(App):
         or "open", what the user has open in the panel."""
         ref = str(ref or "").strip()
         if not ref:
-            raise AppError("which conversation: its id, #name, a person's @name, or \"open\"")
+            raise Invalid("which conversation: its id, #name, a person's @name, or \"open\"")
         if ref.lower() == "open":
             v = self.view(instance)
             if v is None:
-                raise AppError("the user's Slack panel isn't open, so nothing is open in it: name the conversation")
+                raise Invalid("the user's Slack panel isn't open, so nothing is open in it: name the conversation")
             got = self.store.conversation(v.get("conversation") or "")
             if got is None:
-                raise AppError("the user has no conversation open in the Slack panel: name one")
+                raise Invalid("the user has no conversation open in the Slack panel: name one")
             return got
         got = self.store.conversation(ref)
         if got:
@@ -1261,18 +1398,18 @@ class SlackApp(App):
             for c in convs:
                 if c["kind"] == "im" and c["user"] == uid:
                     return c
-            made = self._client().open_dm(uid)
+            made = self.client().open_dm(uid)
             self.store.add_conversation(made, read_ts=f"{time.time():.6f}")
             self._tell_all({"kind": "conversations", **self._lists()})
             return self.store.conversation(made["id"]) or made
         names = ", ".join(self.label(c) for c in convs[:30])
-        raise AppError(f"no conversation {ref!r} among the user's: {names}")
+        raise Invalid(f"no conversation {ref!r} among the user's: {names}")
 
     def history(self, cid: str, before: str = "", limit: int = 50) -> dict:
         """The newest `limit` messages (before `before`): from Slack the first time and for older ones not kept."""
         c = self.store.conversation(cid)
         if c is None:
-            raise AppError(f"no conversation {cid}")
+            raise Invalid(f"no conversation {cid}")
         kept = self.store.history(cid, before, limit)
         more = True
         if self.cl is not None and kept and any(not f.get("id") for m in kept for f in m.get("files") or []):
@@ -1290,7 +1427,7 @@ class SlackApp(App):
                     self.store.synced(cid)
             except slack.SlackError as exc:
                 if not kept:
-                    raise AppError(f"Slack: {exc}") from None
+                    raise Invalid(f"Slack: {exc}") from None
             kept = self.store.history(cid, before, limit)
         elif self.cl is None:
             more = False
@@ -1302,7 +1439,7 @@ class SlackApp(App):
                 self.store.put_messages(cid, self.cl.replies(cid, ts))
             except slack.SlackError as exc:
                 if not self.store.thread(cid, ts):
-                    raise AppError(f"Slack: {exc}") from None
+                    raise Invalid(f"Slack: {exc}") from None
         return self.store.thread(cid, ts)
 
     def send(self, cid: str, text: str, thread_ts: str = "", broadcast: bool = False, skip: Optional[str] = None,
@@ -1313,12 +1450,12 @@ class SlackApp(App):
         if files:
             return self._share(cid, text, thread_ts, files)
         if not str(text or "").strip():
-            raise AppError("nothing to send")
+            raise Invalid("nothing to send")
         c = self.find(cid)
         try:
-            m = self._client().post(c["id"], self.linked(text), thread_ts, broadcast)
+            m = self.client().post(c["id"], self.linked(text), thread_ts, broadcast)
         except slack.SlackError as exc:
-            raise AppError(f"Slack didn't send it: {exc}") from None
+            raise Invalid(f"Slack didn't send it: {exc}") from None
         if self.store.put_messages(c["id"], [m]):
             if thread_ts:
                 self.store.replied(c["id"], thread_ts, m["ts"])
@@ -1334,13 +1471,13 @@ class SlackApp(App):
         no ts when Slack hadn't posted it yet (the line brings it)."""
         staged = [self._staged.get(i) for i in ids]
         if not ids or any(x is None for x in staged):
-            raise AppError("File no longer available. Attach it again.")
+            raise Invalid("File no longer available. Attach it again.")
         c = self.find(cid)
-        cl = self._client()
+        cl = self.client()
         try:
             fids = cl.upload(c["id"], [(x["path"], x["name"]) for x in staged], self.linked(text or ""), thread_ts)
         except slack.SlackError as exc:
-            raise AppError(f"Slack didn't share it: {_why(exc)}") from None
+            raise Invalid(f"Slack didn't share it: {_why(exc)}") from None
         for i, x in zip(ids, staged):
             self._staged.pop(i, None)
             try:
@@ -1370,8 +1507,8 @@ class SlackApp(App):
     def stage(self, name: str, body: bytes) -> dict:
         """A file the panel will share, kept in the app's folder until it is sent (or STAGED_FOR seconds)."""
         if not body:
-            raise AppError("an empty file")
-        folder = os.path.join(self.host.folder(), "uploads")
+            raise Invalid("an empty file")
+        folder = os.path.join(self.folder, "uploads")
         os.makedirs(folder, exist_ok=True)
         now = time.time()
         for k, x in list(self._staged.items()):
@@ -1391,16 +1528,16 @@ class SlackApp(App):
 
     def _file_info(self, fid: str) -> dict:
         if not FILE_ID.match(fid or ""):
-            raise AppError("not a Slack file's id", 400)
+            raise Invalid("not a Slack file's id")
         got = self._files.get(fid)
         if got and time.time() - got[0] < FILE_INFO_FOR:
             return got[1]
         try:
-            info = self._client().file(fid)
+            info = self.client().file(fid)
         except slack.SlackError as exc:
             if str(exc) == "missing_scope":
-                raise AppError("seeing files needs the files:read permission: update your Slack app", 403) from None
-            raise AppError(f"Slack: {exc}", 404 if str(exc) == "file_not_found" else 502) from None
+                raise Refused("seeing files needs the files:read permission: update your Slack app") from None
+            raise (NotFound if str(exc) == "file_not_found" else Gone)(f"Slack: {exc}") from None
         self._files[fid] = (time.time(), info)
         return info
 
@@ -1409,25 +1546,25 @@ class SlackApp(App):
         its details)."""
         info = self._file_info(fid)
         if info.get("gone"):
-            raise AppError("Slack no longer shows this file", 410)
+            raise Gone("Slack no longer shows this file")
         thumb = variant == "thumb" and bool(info.get("thumb"))
         url = info["thumb"] if thumb else info.get("url")
         if not url:
-            raise AppError("this file isn't kept in Slack (an outside link?)", 404)
+            raise NotFound("this file isn't kept in Slack (an outside link?)")
         if not thumb and info.get("size", 0) > FILE_MOST:
-            raise AppError("this file is too large to fetch here: open it in Slack", 413)
-        folder = os.path.join(self.host.folder(), "files")
+            raise Invalid("this file is too large to fetch here: open it in Slack")
+        folder = os.path.join(self.folder, "files")
         os.makedirs(folder, exist_ok=True)
         path = os.path.join(folder, f"{fid}-{'thumb' if thumb else 'full'}")
         if not os.path.isfile(path):
             try:
-                self._kinds[path] = self._client().download(url, path, FILE_MOST)
+                self._kinds[path] = self.client().download(url, path, FILE_MOST)
             except slack.SlackError as exc:
                 if str(exc) == "missing_scope":
-                    raise AppError("seeing files needs the files:read permission: update your Slack app", 403) from None
-                raise AppError(f"Slack: {exc}", 502) from None
+                    raise Refused("seeing files needs the files:read permission: update your Slack app") from None
+                raise Gone(f"Slack: {exc}") from None
             except (OSError, urllib.error.URLError) as exc:
-                raise AppError(f"couldn't fetch it from Slack: {exc}", 502) from None
+                raise Gone(f"couldn't fetch it from Slack: {exc}") from None
             self._trim_files(folder)
         kind = (self._kinds.get(path) or "").split(";")[0].strip()
         if not kind or kind == "application/octet-stream":
@@ -1483,18 +1620,18 @@ class SlackApp(App):
         at, got = self._channels
         if time.time() - at > CHANNELS_FOR or not got:
             try:
-                got = self._client().channels()
+                got = self.client().channels()
             except slack.SlackError as exc:
-                raise AppError(f"Slack: {exc}") from None
+                raise Invalid(f"Slack: {exc}") from None
             self._channels = (time.time(), got)
         mine = {c["id"] for c in self.store.conversations()}
         return [{**c, "member": c["id"] in mine} for c in got]
 
     def join(self, cid: str) -> dict:
         try:
-            got = self._client().join(cid)
+            got = self.client().join(cid)
         except slack.SlackError as exc:
-            raise AppError(f"Slack didn't add you: {_why(exc)}") from None
+            raise Invalid(f"Slack didn't add you: {_why(exc)}") from None
         info = (self.cl.conversation(cid) if self.cl is not None else None) or got
         self.store.add_conversation(info, read_ts=f"{time.time():.6f}")
         self._tell_all({"kind": "conversations", **self._lists()})
@@ -1502,29 +1639,29 @@ class SlackApp(App):
 
     def leave(self, cid: str) -> None:
         try:
-            self._client().leave(cid)
+            self.client().leave(cid)
         except slack.SlackError as exc:
-            raise AppError(f"Slack didn't let you leave: {_why(exc)}") from None
+            raise Invalid(f"Slack didn't let you leave: {_why(exc)}") from None
         self.store.leave(cid)
         self._tell_all({"kind": "conversations", **self._lists()})
 
     def _own(self, cid: str, ts: str) -> dict:
         m = self.store.message(cid, ts)
         if m is None:
-            raise AppError("no such message", 404)
+            raise NotFound("no such message")
         if not m.get("user") or m["user"] != self.me.get("user_id"):
-            raise AppError("only your own messages", 403)
+            raise Refused("only your own messages")
         return m
 
     def edit(self, cid: str, ts: str, text: str) -> dict:
         """One of the user's own messages, its text replaced in Slack and here."""
         if not str(text or "").strip():
-            raise AppError("an edit needs some text: delete the message instead")
+            raise Invalid("an edit needs some text: delete the message instead")
         self._own(cid, ts)
         try:
-            got = self._client().update(cid, ts, self.linked(text))
+            got = self.client().update(cid, ts, self.linked(text))
         except slack.SlackError as exc:
-            raise AppError(f"Slack didn't change it: {exc}") from None
+            raise Invalid(f"Slack didn't change it: {exc}") from None
         m = self.store.change(cid, ts, {"text": got["text"]})
         self._tell_all({"kind": "changed", "conversation": cid, "message": m})
         return m
@@ -1532,10 +1669,10 @@ class SlackApp(App):
     def delete(self, cid: str, ts: str) -> None:
         self._own(cid, ts)
         try:
-            self._client().delete(cid, ts)
+            self.client().delete(cid, ts)
         except slack.SlackError as exc:
             if str(exc) != "message_not_found":
-                raise AppError(f"Slack didn't delete it: {exc}") from None
+                raise Invalid(f"Slack didn't delete it: {exc}") from None
         self.store.delete(cid, ts)
         self._tell_all({"kind": "deleted", "conversation": cid, "ts": ts, "unread": self._unread()})
 
@@ -1544,9 +1681,9 @@ class SlackApp(App):
         if got and time.time() - got[0] < MEMBERS_FOR:
             return got[1]
         try:
-            ids = self._client().members(cid)
+            ids = self.client().members(cid)
         except slack.SlackError as exc:
-            raise AppError(f"Slack: {exc}") from None
+            raise Invalid(f"Slack: {exc}") from None
         self._members[cid] = (time.time(), ids)
         return ids
 
@@ -1563,7 +1700,7 @@ class SlackApp(App):
         return [{"conversation": t["channel"], "parent": {k: v for k, v in t.items() if k != "last"},
                  "last": t["last"], "unread": f"thread:{t['channel']}:{t['ts']}" in self._noticed} for t in got[:60]]
 
-    def _look(self, what: str) -> None:
+    def look(self, what: str) -> None:
         """What the Threads or Activity view shows, filled from Slack's search too -- in the background, at most every
         LOOK_EVERY seconds -- since the app keeps only what it has seen: "threads", the threads the user replied in over
         the last RECENT_DAYS days (their replies fetched); "activity", the messages that mention them. The panels are
@@ -1597,7 +1734,7 @@ class SlackApp(App):
                 self._looked[what] = 0.0
         threading.Thread(target=run, name=f"ag-slack-{what}", daemon=True).start()
 
-    def _activity(self, limit: int = 60) -> List[dict]:
+    def activity(self, limit: int = 60) -> List[dict]:
         """Mentions of the user and reactions to their messages, newest first: each {kind, conversation, ts, at,
         message (if kept, else as search found it), user, name (a reaction's)}."""
         me = self.me.get("user_id", "")
@@ -1620,10 +1757,10 @@ class SlackApp(App):
         """The DM with one person, or the group DM with several, opened if need be."""
         users = [u for u in dict.fromkeys(str(u) for u in users or []) if u and u != self.me.get("user_id")]
         if not users:
-            raise AppError("whom: one person or more")
+            raise Invalid("whom: one person or more")
         if len(users) > 8:
-            raise AppError("A group DM can include at most 8 other people.")
-        cl = self._client()
+            raise Invalid("A group DM can include at most 8 other people.")
+        cl = self.client()
         if len(users) == 1:
             got = next((c for c in self.store.conversations() if c["kind"] == "im" and c["user"] == users[0]), None)
             if got:
@@ -1631,234 +1768,165 @@ class SlackApp(App):
         try:
             made = cl.open_dm(users[0]) if len(users) == 1 else cl.open_group(users)
         except slack.SlackError as exc:
-            raise AppError(f"Slack: {_why(exc)}") from None
+            raise Invalid(f"Slack: {_why(exc)}") from None
         self.store.add_conversation(made, read_ts=f"{time.time():.6f}")
         self._tell_all({"kind": "conversations", **self._lists()})
         return self.store.conversation(made["id"]) or made
 
     # -- the panel
 
-    def request(self, instance, method, path, query, body):
-        try:
-            if method == "POST" and path == "upload":       # (the file's own bytes, not JSON)
-                return Response.json(self.stage(query.get("name", ""), body or b""))
-            if method == "GET":
-                return self._get(instance, path, query)
-            if method == "POST":
-                ask = json.loads(body or b"{}")
-                if not isinstance(ask, dict):
-                    raise ValueError
-                return self._post(instance, path, ask)
-        except AppError as exc:
-            return Response.json({"error": str(exc)}, getattr(exc, "status", 400))
-        except ValueError:
-            return Response.json({"error": "a JSON object, please"}, 400)
-        return Response(404, b"not found")
+    def state(self) -> dict:
+        """What the panel shows around a conversation: its setup, settings, conversations, people and drafts (and
+        the conversations read again, now and then)."""
+        if self.cl is not None and time.time() - self._refreshed > REFRESH_EVERY:
+            self._later_refresh()
+        return {"setup": self.setup(), "settings": self._settings(), **self._lists(), "drafts": self._drafts(),
+                "emoji": self._emoji}
 
-    def _get(self, instance, path, q) -> Response:
-        if path == "state":
-            if self.cl is not None and time.time() - self._refreshed > REFRESH_EVERY:
-                self._later_refresh()
-            return Response.json({"setup": self.setup(), "settings": self._settings(), **self._lists(),
-                                  "drafts": self._drafts(), "emoji": self._emoji})
-        if path == "history":
-            return Response.json(self.history(q.get("conversation", ""), q.get("before", ""),
-                                              int(q.get("limit") or 50)))
-        if path == "thread":
-            return Response.json({"messages": self.thread(q.get("conversation", ""), q.get("ts", ""))})
-        if path == "search":
-            try:
-                return Response.json({"messages": self._client().search(q.get("q", ""), 30)})
-            except slack.SlackError as exc:
-                raise AppError(f"Slack: {exc}") from None
-        if path == "manifest":
-            with open(MANIFEST_FILE, "rb") as f:
-                return Response(200, f.read(), {"Content-Type": "application/json"})
-        if path == "permalink":
-            try:
-                return Response.json({"url": self._client().permalink(q.get("conversation", ""), q.get("ts", ""))})
-            except slack.SlackError as exc:
-                raise AppError(f"Slack: {exc}") from None
-        if path == "members":
-            return Response.json({"members": self.members(q.get("conversation", ""))})
-        if path == "scheduled":
-            try:
-                return Response.json({"scheduled": self._client().scheduled(q.get("conversation", ""))})
-            except slack.SlackError as exc:
-                raise AppError(f"Slack: {exc}") from None
-        if path == "file":
-            fpath, kind, info = self.fetch_file(q.get("id", ""), q.get("v", "full"))
-            return Response.file_at(fpath, kind, filename=info.get("name") or "file", download=bool(q.get("dl")))
-        if path == "channels":
-            return Response.json({"channels": self.channels()})
-        if path == "pins":
-            try:
-                return Response.json({"messages": self._client().pins(q.get("conversation", ""))})
-            except slack.SlackError as exc:
-                raise AppError(f"Slack: {_why(exc)}") from None
-        if path == "threads":
-            self._look("threads")
-            return Response.json({"threads": self.threads()})
-        if path == "activity":
-            self._look("activity")
-            return Response.json({"items": self._activity(), "seen": _num(self.store.setting("activity_seen", 0))})
-        return Response(404, b"not found")
+    def viewed(self, instance: Instance, ask: dict) -> None:
+        """What the instance's panel has open now: agents' "open", said by slack_read, and told to its agents once it
+        has stayed open VIEW_SETTLE seconds; a thread opened, its notification seen."""
+        self._views[instance.id] = {"conversation": str(ask.get("conversation") or ""),
+                                    "thread": str(ask.get("thread") or ""), "at": time.time()}
+        self._view_changed(instance)
+        key = f"thread:{ask.get('conversation')}:{ask.get('thread')}"
+        if ask.get("thread") and key in self._noticed:
+            self._unnotice(key)                             # the thread opened: seen
 
-    def _post(self, instance, path, ask) -> Response:
-        if path == "view":
-            if instance is not None:
-                self._views[instance.id] = {"conversation": str(ask.get("conversation") or ""),
-                                            "thread": str(ask.get("thread") or ""), "at": time.time()}
-                self._view_changed(instance)
-                key = f"thread:{ask.get('conversation')}:{ask.get('thread')}"
-                if ask.get("thread") and key in self._noticed:
-                    self._unnotice(key)                     # the thread opened: seen
-            return Response.json({"ok": True})
-        if path == "read":
-            cid, ts = str(ask.get("conversation") or ""), str(ask.get("ts") or "")
-            if cid and ts:
-                self.store.read(cid, ts)
-                self._clear(cid)
-                self._tell_all({"kind": "unread", "unread": self._unread()})
-                self._mark_later(cid, ts)
-            return Response.json({"ok": True})
-        if path == "unread":
-            cid, ts = str(ask.get("conversation") or ""), str(ask.get("ts") or "")
-            if self.store.conversation(cid) is None or not ts:
-                raise AppError("which conversation and message")
-            back = self.store.before(cid, ts)
-            self.store.set_read(cid, back)
-            self._marks.pop(cid, None)
+    def read_to(self, cid: str, ts: str) -> None:
+        """The user read `cid` up to `ts` in the panel: its notifications cleared, Slack's cursor moved a moment
+        after."""
+        if cid and ts:
+            self.store.read(cid, ts)
+            self._clear(cid)
             self._tell_all({"kind": "unread", "unread": self._unread()})
-            synced = False
-            if self.cl is not None and self._can_mark(cid):
-                try:
-                    self.cl.mark(cid, back)
-                    synced = True
-                except slack.SlackError:
-                    pass
-            return Response.json({"read_ts": back, "in_slack": synced})
-        if path == "notified":
-            cid, thread = str(ask.get("conversation") or ""), str(ask.get("thread") or "")
-            if thread:
-                key = f"thread:{cid}:{thread}"
-                if key in self._noticed:
-                    self._unnotice(key)
-            else:
-                self._clear(cid)
-            return Response.json({"ok": True})
-        if path == "send":
-            files = ask.get("files") if isinstance(ask.get("files"), list) else None
-            m = self.send(str(ask.get("conversation") or ""), str(ask.get("text") or ""),
-                          str(ask.get("thread") or ""), bool(ask.get("broadcast")), files=[str(f) for f in files or []])
-            self._record(instance, "slack.sent", {"conversation": m["channel"], "ts": m["ts"], "draft": None,
-                                                  "text": m["text"]})
-            self._tell_all({"kind": "reply" if ask.get("thread") else "message", "conversation": m["channel"],
-                            "message": m, "mine": True, "unread": self._unread(),
-                            **({"parent": self.store.message(m["channel"], ask["thread"])} if ask.get("thread")
-                               else {})})
-            return Response.json({"message": m})
-        if path == "draft":
-            return Response.json({"draft": self._settle(instance, ask)})
-        if path == "edit":
-            return Response.json({"message": self.edit(str(ask.get("conversation") or ""), str(ask.get("ts") or ""),
-                                                       str(ask.get("text") or ""))})
-        if path == "delete":
-            self.delete(str(ask.get("conversation") or ""), str(ask.get("ts") or ""))
-            return Response.json({"ok": True})
-        if path == "schedule":
-            cid, text = str(ask.get("conversation") or ""), str(ask.get("text") or "")
-            at = _num(ask.get("at"))
-            if not text.strip():
-                raise AppError("nothing to schedule")
-            if at < time.time() + 30:
-                raise AppError("Pick a time in the future.")
-            if at > time.time() + 120 * 86400:
-                raise AppError("Slack can schedule at most 120 days ahead.")
-            c = self.find(cid)
+            self._mark_later(cid, ts)
+
+    def unread_from(self, cid: str, ts: str) -> dict:
+        """`cid` marked unread from its message `ts` on, here and (where the token may) in Slack."""
+        if self.store.conversation(cid) is None or not ts:
+            raise Invalid("which conversation and message")
+        back = self.store.before(cid, ts)
+        self.store.set_read(cid, back)
+        self._marks.pop(cid, None)
+        self._tell_all({"kind": "unread", "unread": self._unread()})
+        synced = False
+        if self.cl is not None and self._can_mark(cid):
             try:
-                got = self._client().schedule(c["id"], self.linked(text), at, str(ask.get("thread") or ""))
-            except slack.SlackError as exc:
-                raise AppError(f"Slack didn't schedule it: {exc}") from None
-            self._tell_all({"kind": "scheduled", "conversation": c["id"]})
-            return Response.json({"scheduled": got})
-        if path == "unschedule":
-            cid = str(ask.get("conversation") or "")
-            try:
-                self._client().unschedule(cid, str(ask.get("id") or ""))
-            except slack.SlackError as exc:
-                raise AppError(f"Slack: {exc}") from None
-            self._tell_all({"kind": "scheduled", "conversation": cid})
-            return Response.json({"ok": True})
-        if path == "react":
-            return Response.json({"message": self.react(str(ask.get("conversation") or ""), str(ask.get("ts") or ""),
-                                                        str(ask.get("name") or ""), ask.get("on") is not False)})
-        if path == "join":
-            c = self.join(str(ask.get("conversation") or ""))
-            return Response.json({"conversation": {**c, "label": self.label(c)}})
-        if path == "leave":
-            self.leave(str(ask.get("conversation") or ""))
-            return Response.json({"ok": True})
-        if path == "recheck":
-            user, app = self._tokens()
-            if not user:
-                raise AppError("Slack isn't connected")
-            new = str(ask.get("user_token") or "").strip()     # (reinstalling the app may have given a new one)
-            if new:
-                if not new.startswith("xoxp-"):
-                    raise AppError("The User OAuth Token starts with xoxp-.")
-                if self._copy_of is None:
-                    self._save_tokens(new, app)
-                user = new
-            self._connect(user, app, wait=True)
-            return Response.json({"setup": self.setup()})
-        if path == "activity_seen":
-            self.store.set_setting("activity_seen", max(_num(ask.get("at")), _num(self.store.setting("activity_seen", 0))))
-            self._tell_all({"kind": "unread", "unread": self._unread()})
-            return Response.json({"ok": True})
-        if path == "open":
-            users = ask.get("users")
-            if not isinstance(users, list):
-                raise AppError("users: a list of people's ids")
-            return Response.json({"conversation": {**(c := self.open_with(users)), "label": self.label(c)}})
-        if path == "connect":
-            user, app = str(ask.get("user_token") or "").strip(), str(ask.get("app_token") or "").strip()
-            if not user.startswith("xoxp-"):
-                raise AppError("The User OAuth Token starts with xoxp-. Find it in OAuth & Permissions "
-                               "after installing the app.")
-            if app and not app.startswith("xapp-"):
-                raise AppError("The App-Level Token starts with xapp-. Find it in Basic Information > "
-                               "App-Level Tokens.")
-            if self._make is slack.Client and not slack.available():
-                raise AppError("Slack's Python SDK isn't installed. Run pip install slack_sdk.", 500)
-            self._save_tokens(user, app)
-            self._connect(user, app, wait=bool(ask.get("wait")))
-            return Response.json({"setup": self.setup()})
-        if path == "disconnect":
-            with self._lock:
-                self._gen += 1
-                cl, self.cl, self.me = self.cl, None, {}
-                self.status, self.error = "off", ""
-            if cl is not None:
-                cl.close()
-            try:
-                os.remove(os.path.join(self.host.folder(), CREDENTIALS))
-            except OSError:
+                self.cl.mark(cid, back)
+                synced = True
+            except slack.SlackError:
                 pass
-            self._tell_all({"kind": "status", "setup": self.setup()})
-            return Response.json({"setup": self.setup()})
-        if path == "settings":
-            if "tell_agents" in ask:
-                if ask["tell_agents"] not in TELL:
-                    raise AppError(f"tell_agents: one of {', '.join(TELL)}")
-                self.store.set_setting("tell_agents", ask["tell_agents"])
-            if "notify_system" in ask:
-                if not isinstance(ask["notify_system"], bool):
-                    raise AppError("notify_system: true or false")
-                self.store.set_setting("notify_system", ask["notify_system"])
-            self._tell_all({"kind": "settings", "settings": self._settings()})
-            return Response.json({"settings": self._settings()})
-        return Response(404, b"not found")
+        return {"read_ts": back, "in_slack": synced}
+
+    def notified(self, cid: str, thread: str = "") -> None:
+        """The user opened a notification of `cid` (its `thread`): it (the thread's) cleared."""
+        if thread:
+            key = f"thread:{cid}:{thread}"
+            if key in self._noticed:
+                self._unnotice(key)
+        else:
+            self._clear(cid)
+
+    def sent_by_user(self, instance: Instance, ask: dict) -> dict:
+        """What the user wrote in the panel, posted as them (with the files it staged): recorded, told to the
+        panels."""
+        files = ask.get("files") if isinstance(ask.get("files"), list) else None
+        m = self.send(str(ask.get("conversation") or ""), str(ask.get("text") or ""), str(ask.get("thread") or ""),
+                      bool(ask.get("broadcast")), files=[str(f) for f in files or []])
+        self._record(instance, "slack.sent", {"conversation": m["channel"], "ts": m["ts"], "draft": None,
+                                              "text": m["text"]})
+        self._tell_all({"kind": "reply" if ask.get("thread") else "message", "conversation": m["channel"],
+                        "message": m, "mine": True, "unread": self._unread(),
+                        **({"parent": self.store.message(m["channel"], ask["thread"])} if ask.get("thread") else {})})
+        return m
+
+    def schedule(self, ask: dict) -> dict:
+        """The user's message posted at `at` (seconds) by Slack: what Slack keeps of it."""
+        cid, text = str(ask.get("conversation") or ""), str(ask.get("text") or "")
+        at = _num(ask.get("at"))
+        if not text.strip():
+            raise Invalid("nothing to schedule")
+        if at < time.time() + 30:
+            raise Invalid("Pick a time in the future.")
+        if at > time.time() + 120 * 86400:
+            raise Invalid("Slack can schedule at most 120 days ahead.")
+        c = self.find(cid)
+        try:
+            got = self.client().schedule(c["id"], self.linked(text), at, str(ask.get("thread") or ""))
+        except slack.SlackError as exc:
+            raise Invalid(f"Slack didn't schedule it: {exc}") from None
+        self._tell_all({"kind": "scheduled", "conversation": c["id"]})
+        return got
+
+    def unschedule(self, cid: str, sid: str) -> None:
+        try:
+            self.client().unschedule(cid, sid)
+        except slack.SlackError as exc:
+            raise Invalid(f"Slack: {exc}") from None
+        self._tell_all({"kind": "scheduled", "conversation": cid})
+
+    def recheck(self, ask: dict) -> dict:
+        """Connected again with the tokens kept (or a new user token: reinstalling the app may have given one): the
+        permissions the token has, read again."""
+        user, app = self._tokens()
+        if not user:
+            raise Invalid("Slack isn't connected")
+        new = str(ask.get("user_token") or "").strip()
+        if new:
+            if not new.startswith("xoxp-"):
+                raise Invalid("The User OAuth Token starts with xoxp-.")
+            if self._copy_of is None:
+                self._save_tokens(new, app)
+            user = new
+        self._connect(user, app, wait=True)
+        return self.setup()
+
+    def activity_seen(self, at: float) -> None:
+        self.store.set_setting("activity_seen", max(at, _num(self.store.setting("activity_seen", 0))))
+        self._tell_all({"kind": "unread", "unread": self._unread()})
+
+    def connect(self, ask: dict) -> dict:
+        """The user's tokens, kept, and Slack connected with them (`wait`: before answering)."""
+        user, app = str(ask.get("user_token") or "").strip(), str(ask.get("app_token") or "").strip()
+        if not user.startswith("xoxp-"):
+            raise Invalid("The User OAuth Token starts with xoxp-. Find it in OAuth & Permissions after installing the "
+                          "app.")
+        if app and not app.startswith("xapp-"):
+            raise Invalid("The App-Level Token starts with xapp-. Find it in Basic Information > App-Level Tokens.")
+        if self._make is slack.Client and not slack.available():
+            raise GalaxiaError("Slack's Python SDK isn't installed. Run pip install slack_sdk.")
+        self._save_tokens(user, app)
+        self._connect(user, app, wait=bool(ask.get("wait")))
+        return self.setup()
+
+    def disconnect(self) -> dict:
+        """The line closed and the tokens forgotten."""
+        with self._lock:
+            self._gen += 1
+            cl, self.cl, self.me = self.cl, None, {}
+            self.status, self.error = "off", ""
+        if cl is not None:
+            cl.close()
+        try:
+            os.remove(os.path.join(self.folder, CREDENTIALS))
+        except OSError:
+            pass
+        self._tell_all({"kind": "status", "setup": self.setup()})
+        return self.setup()
+
+    def set_settings(self, ask: dict) -> dict:
+        """The user's settings for the app (`tell_agents`, `notify_system`), changed: told to the panels."""
+        if "tell_agents" in ask:
+            if ask["tell_agents"] not in TELL:
+                raise Invalid(f"tell_agents: one of {', '.join(TELL)}")
+            self.store.set_setting("tell_agents", ask["tell_agents"])
+        if "notify_system" in ask:
+            if not isinstance(ask["notify_system"], bool):
+                raise Invalid("notify_system: true or false")
+            self.store.set_setting("notify_system", ask["notify_system"])
+        self._tell_all({"kind": "settings", "settings": self._settings()})
+        return self._settings()
 
     def _settings(self) -> dict:
         return {"tell_agents": self.store.setting("tell_agents", "all"),
@@ -1873,11 +1941,11 @@ class SlackApp(App):
         c = self.store.conversation(d["channel"])
         return {**d, "label": self.label(c) if c else d["channel"]}
 
-    def _settle(self, instance, ask: dict) -> dict:
+    def settle(self, instance, ask: dict) -> dict:
         """The user's answer to a draft: sent (as it is, or edited), discarded, or edited and kept."""
         d = self.store.get_draft(str(ask.get("id") or ""))
         if d is None or d["status"] != "pending":
-            raise AppError("no draft waiting with that id", 404)
+            raise NotFound("no draft waiting with that id")
         action = ask.get("action")
         text = ask.get("text") if isinstance(ask.get("text"), str) else d["text"]
         broadcast = bool(ask["broadcast"]) if "broadcast" in ask else d["broadcast"]
@@ -1907,46 +1975,41 @@ class SlackApp(App):
                                   f"was sent.")
             self._tell_all({"kind": "draft", "draft": self._shown(d)})
             return self._shown(d)
-        raise AppError("action: send, discard or edit")
+        raise Invalid("action: send, discard or edit")
 
     def _tell_drafter(self, d: dict, text: str) -> None:
         """The agent that made a draft, told what the user did with it -- attached to Slack or not (the gatherer
         agent uses every app without being attached)."""
         if not d.get("by_channel"):
             return
-        for inst in self.host.instances():
-            if inst.gatherer == d.get("gatherer"):
+        for here in self.instances():
+            if here.instance.gatherer == d.get("gatherer"):
                 try:
-                    self.host.insert(inst, [context_stream(STREAM, "the user", text)], channel=d["by_channel"])
-                except AppError:
+                    here.agents.tell(text, channel=d["by_channel"], source=STREAM, author="the user")
+                except GalaxiaError:
                     pass
                 return
 
     def _record(self, instance, type_: str, payload: dict, channel: Optional[str] = None) -> None:
-        targets = [instance] if instance is not None else self.host.instances()
-        for inst in targets[:1]:
+        targets = [self.galaxia.at(instance)] if instance is not None else self.instances()
+        for here in targets[:1]:
             try:
-                self.host.insert(inst, [{"type": type_, "payload": payload}], channel=channel)
-            except AppError:
+                here.events.insert([{"type": type_, "payload": payload}], channel=channel)
+            except GalaxiaError:
                 pass
 
     # -- agents
 
-    def call(self, instance: Instance, tool: str, args: dict, caller: Caller) -> ToolResult:
+    def tool(self, answer: Callable[[], object]) -> ToolResult:
+        """An agent's call of one of its tools, answered by `answer()` (a ToolResult, or text): what Slack or the app
+        refuses, its error."""
         try:
-            if tool == "read" and args.get("file"):
-                return self._file_tool(str(args["file"]))
-            if tool == "read":
-                return ToolResult.text(self._read_tool(instance, args))
-            if tool == "search":
-                return ToolResult.text(self._search_tool(args))
-            if tool == "draft":
-                return ToolResult.text(self._draft_tool(instance, args, caller))
-        except AppError as exc:
+            got = answer()
+        except GalaxiaError as exc:
             return ToolResult.error(str(exc))
         except slack.SlackError as exc:
             return ToolResult.error(f"Slack: {exc}")
-        return ToolResult.error(f"{tool}: not a tool of Slack")
+        return got if isinstance(got, ToolResult) else ToolResult.text(str(got))
 
     @staticmethod
     def _files_said(m: dict) -> str:
@@ -1965,9 +2028,9 @@ class SlackApp(App):
             out += " (edited)"
         return out
 
-    def _read_tool(self, instance: Instance, args: dict) -> str:
+    def read_tool(self, instance: Instance, args: dict) -> str:
         if self.cl is None and not self.store.conversations():
-            raise AppError("Slack isn't connected yet: ask the user to connect it in the Slack panel")
+            raise Invalid("Slack isn't connected yet: ask the user to connect it in the Slack panel")
         ref = args.get("conversation")
         if not ref:
             unread = self._unread()
@@ -1998,7 +2061,7 @@ class SlackApp(App):
         return f"The latest {len(got['messages'])} messages in {head}, oldest first:\n" + \
             "\n".join(self._line(m) for m in got["messages"])
 
-    def _file_tool(self, fid: str) -> ToolResult:
+    def file_tool(self, fid: str) -> ToolResult:
         """A shared file, for an agent: a text or code file's text, a PDF's (pdftotext, where it is installed), a
         picture as one; what it is, for anything else."""
         info = self._file_info(fid.strip())
@@ -2039,11 +2102,11 @@ class SlackApp(App):
             return f"{head}\n{text}"
         return f"{head} (its first {AGENT_TEXT:,} of {len(text):,} characters)\n{text[:AGENT_TEXT]}"
 
-    def _search_tool(self, args: dict) -> str:
+    def search_tool(self, args: dict) -> str:
         q = str(args.get("query") or "").strip()
         if not q:
-            raise AppError("slack_search: a `query`")
-        found = self._client().search(q, int(args.get("limit") or 20))
+            raise Invalid("slack_search: a `query`")
+        found = self.client().search(q, int(args.get("limit") or 20))
         if not found:
             return f"Nothing in Slack matches {q!r}."
         lines = []
@@ -2058,14 +2121,14 @@ class SlackApp(App):
         return ("Newest first; read more with slack_read and the conversation (and thread) given.\n"
                 + "\n".join(lines))
 
-    def _draft_tool(self, instance: Instance, args: dict, caller: Caller) -> str:
+    def draft_tool(self, instance: Instance, args: dict, caller: Caller) -> str:
         text = args.get("text")
         if not isinstance(text, str) or not text.strip():
-            raise AppError("slack_draft: the reply's `text`")
+            raise Invalid("slack_draft: the reply's `text`")
         if args.get("draft"):
             d = self.store.get_draft(str(args["draft"]))
             if d is None or d["status"] != "pending":
-                raise AppError(f"no draft {args['draft']} waiting: make a new one")
+                raise Invalid(f"no draft {args['draft']} waiting: make a new one")
             d = self.store.set_draft(d["id"], text=text, broadcast=bool(args.get("broadcast", d["broadcast"])))
         else:
             ref = str(args.get("conversation") or "")
@@ -2107,3 +2170,25 @@ def _why(exc: Exception) -> str:
         if k in text:
             return f"{v} ({k})"
     return text or type(exc).__name__
+
+
+def _int(value, default: int) -> int:
+    """A query's number (Invalid: not one); `default` where it says none."""
+    try:
+        return int(value) if value not in (None, "") else default
+    except (TypeError, ValueError):
+        raise Invalid(f"{value!r}: a number, please") from None
+
+
+def _object(body) -> dict:
+    """A request's JSON body, which is an object (Invalid: not one)."""
+    if not isinstance(body, dict):
+        raise Invalid("a JSON object, please")
+    return body
+
+
+if __name__ == "__main__":
+    galaxia = connect()
+    app = setup(galaxia)
+    galaxia.run()
+    app.stop()

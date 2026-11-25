@@ -6,11 +6,11 @@ import os
 import unittest
 import unittest.mock
 
-from fake_slack import FOLDER  # noqa: E402 - (puts the app's folder on the path)
+from application_layer.dashboard import app_schedules
+from application_layer.testing import NOW, Dashboard, HomeBase, until
 
-from application_layer.dashboard import app_schedules  # noqa: E402
-from application_layer.testing import NOW, Dashboard, HomeBase, until  # noqa: E402
-from backend import FAKE_ENV  # noqa: E402
+from fake_slack import FOLDER
+from galaxia_slack.backend import FAKE_ENV
 
 FAKE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_slack.py") + ":FakeSlack"
 
@@ -54,6 +54,16 @@ class DashboardTest(HomeBase):
             self.d.host.flush()
             return [e["type"] for e in self.d.host.read("slack", self.inst, ["slack.drafted", "slack.sent"])]
         self.assertTrue(until(lambda: recorded() == ["slack.drafted", "slack.sent"], 10), recorded())
+
+    def test_a_file_the_panel_shares_reaches_its_process_as_its_bytes_and_the_manifest_as_its_text(self):
+        self.ask("POST", "connect", {"user_token": "xoxp-1", "app_token": "xapp-1", "wait": True})
+        status, got, _ = self.d.app_ask("slack", self.inst, "POST", "upload?name=../plan.txt", b"\x00plan\xff",
+                                        headers={"Content-Type": "application/octet-stream"})
+        self.assertEqual((status, got["name"], got["size"]), (200, "plan.txt", 6))          # (not JSON: a raw route)
+        status, text, headers = self.d.app_ask("slack", self.inst, "GET", "manifest")
+        with open(os.path.join(FOLDER, "slack_app_manifest.json"), "rb") as fh:
+            self.assertEqual((status, text), (200, fh.read()))                              # as written, to paste
+        self.assertTrue(headers.get("content-type", "").startswith("text/plain"))
 
     def test_the_line_schedule_keeps_the_line_up_in_its_process_with_no_panel_open(self):
         self.ask("POST", "connect", {"user_token": "xoxp-1", "app_token": "xapp-1", "wait": True})

@@ -1,17 +1,12 @@
 /* The Slack panel: the user's conversations, the one open with its thread beside it, new messages as the backend
-tells them (backend.py), and drafts agents made, which only the user sends. Everything a message says is drawn as DOM
-nodes from its text (`render`), never as HTML; links go out only to http, https and mailto. It reaches the dashboard
-through the panel kit (`galaxia`: Galaxia.connect()) -- the group's actors (ui.actors), the agents working with Slack
-(agents.attached, then as its backend tells them: {kind: "agents"}) -- and its backend's routes on its own origin
-(`api`). */
+tells them (galaxia_slack/backend.py), and drafts agents made, which only the user sends. Everything a message says is
+drawn as DOM nodes from its text (`render`), never as HTML; links go out only to http, https and mailto. It reaches the
+dashboard through the panel kit (`galaxia`: Galaxia.connect()) -- the group's actors (ui.actors), the agents working
+with Slack (agents.attached, then as its backend tells them: {kind: "agents"}) -- and its backend's routes with
+galaxia.request (`get`, `post`). */
 (async function () {
   "use strict";
   const galaxia = await Galaxia.connect();
-  /** Its backend's route `path` (a query of its own after "?", if any), on the panel's origin, its instance named. */
-  const api = (path, init) => {
-    const q = new URLSearchParams({ gatherer: galaxia.instance.group, instance: galaxia.instance.id });
-    return fetch(`/api/${path}${path.includes("?") ? "&" : "?"}${q}`, init);
-  };
   let crew = [];                                           // the group's actors, as the dashboard's list shows them
   let working = await galaxia.agents.attached().catch(() => []);   // the agents working with Slack (attached to it)
   const $ = (id) => document.getElementById(id);
@@ -50,18 +45,9 @@ through the panel kit (`galaxia`: Galaxia.connect()) -- the group's actors (ui.a
     get(k, d) { try { const v = localStorage.getItem(`slack:${galaxia.instance.id}:${k}`); return v === null ? d : JSON.parse(v); } catch { return d; } },
     set(k, v) { try { localStorage.setItem(`slack:${galaxia.instance.id}:${k}`, JSON.stringify(v)); } catch { /* storage off: kept for now only */ } },
   };
-  async function get(path) {
-    const r = await api(path);
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.error || `${r.status}`);
-    return j;
-  }
-  async function post(path, body) {
-    const r = await api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.error || `${r.status}`);
-    return j;
-  }
+  // its backend's routes: `path` with a query of its own after "?", if any; a refusal, an Error saying why
+  const get = (path) => galaxia.request(path);
+  const post = (path, body) => galaxia.request(path, body || {});
   const num = (ts) => { const n = parseFloat(ts); return Number.isFinite(n) ? n : 0; };
   const byTs = (a, b) => num(a.ts) - num(b.ts);
 
@@ -91,7 +77,8 @@ through the panel kit (`galaxia`: Galaxia.connect()) -- the group's actors (ui.a
   };
   const me = () => (S.setup && S.setup.me) || "";
   const can = (scope) => { const s = S.setup || {}; return !Array.isArray(s.scopes) || s.scopes.includes(scope); };   // (not said: try)
-  const fileUrl = (id, v, dl) => `/api/file?id=${enc(id)}&v=${v}${dl ? "&dl=1" : ""}&gatherer=${enc(galaxia.instance.group)}&instance=${enc(galaxia.instance.id)}`;
+  // a shared file, as an <img> or a link loads it: its instance named in its path (a URL the page loads by itself)
+  const fileUrl = (id, v, dl) => `/api/w/${enc(galaxia.instance.group)}/${enc(galaxia.instance.id)}/file?id=${enc(id)}&v=${v}${dl ? "&dl=1" : ""}`;
   function bytes(n) { return n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(n < 10485760 ? 1 : 0)} MB`; }
   const SYSTEM = new Set(["channel_join", "channel_leave", "group_join", "group_leave", "channel_topic", "channel_purpose",
     "channel_name", "group_topic", "group_purpose", "group_name", "channel_archive", "channel_unarchive", "pinned_item", "unpinned_item"]);
@@ -1205,9 +1192,9 @@ through the panel kit (`galaxia`: Galaxia.connect()) -- the group's actors (ui.a
         const ids = [];
         for (const p of pending) {
           p.state = "up"; drawTray();
-          const r = await api(`upload?name=${enc(p.file.name)}`, { method: "POST", body: p.file });
-          const j = await r.json().catch(() => ({}));
-          if (!r.ok) throw new Error(`${p.file.name}: ${j.error || r.status}`);
+          // its bytes, as they are (the backend's raw route)
+          const j = await galaxia.request("upload", p.file, { query: { name: p.file.name } })
+            .catch((e) => { throw new Error(`${p.file.name}: ${e.message}`); });
           ids.push(j.id);
         }
         const got = await post("send", { conversation: cid, text, thread: thread || "", broadcast: bc ? bc.checked : false, files: ids });
@@ -1579,7 +1566,7 @@ through the panel kit (`galaxia`: Galaxia.connect()) -- the group's actors (ui.a
       el("label", null, "App-Level Token", app),
       el("div", { id: "tok-help", class: "note" }, "Stored on this computer, readable only by you."),
       el("div", { class: "row" }, go), err));
-    try { const r = await api("manifest"); pre.textContent = await r.text(); } catch { pre.textContent = "Couldn't load the manifest."; }
+    try { pre.textContent = await get("manifest"); } catch { pre.textContent = "Couldn't load the manifest."; }
   }
   function drawUpgrade() {
     const s = S.setup || {}, box = $("upgrade");
@@ -1597,7 +1584,7 @@ through the panel kit (`galaxia`: Galaxia.connect()) -- the group's actors (ui.a
     openPop(anchor, (pop) => {
       pop.classList.add("wide", "upgrade-pop");
       const pre = el("pre", null, "Loading…");
-      api("manifest").then((r) => r.text()).then((t) => { pre.textContent = t; }).catch(() => { pre.textContent = "Couldn't load the manifest."; });
+      get("manifest").then((t) => { pre.textContent = t; }).catch(() => { pre.textContent = "Couldn't load the manifest."; });
       const copy = el("button", { type: "button", class: "btn small", onclick: async () => { copy.textContent = (await copyText(pre.textContent)) ? "Copied" : "Select it and copy"; } }, "Copy the manifest");
       const tok = el("input", { type: "password", placeholder: "xoxp-… (only if Slack shows a new one)", "aria-label": "New user token", autocomplete: "off" });
       const err = el("div", { class: "note", role: "alert" });

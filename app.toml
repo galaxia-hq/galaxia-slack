@@ -1,8 +1,8 @@
 # The user's Slack, beside their agents: their conversations in a panel, new messages as they are sent (Socket Mode),
-# and replies that agents draft and only the user sends (backend.py, a process of its own written with galaxia_app, on
-# its own Python: requirements.txt). One line to Slack -- the user's own Slack app's tokens, kept in the app's data
-# folder -- serves every gatherer; each gatherer has one instance, and its agents are told of new messages only when
-# they work with it (access "task": the agents in its task).
+# and replies that agents draft and only the user sends (galaxia_slack/backend.py, a plain program written with
+# galaxia_app: a Python package, its dependency Slack's SDK in pyproject.toml). One line to Slack -- the user's own
+# Slack app's tokens, kept in the app's data folder -- serves every gatherer; each gatherer has one instance, and its
+# agents are told of new messages only when they work with it (access "task": the agents in its task).
 name = "slack"
 label = "Slack"
 version = "1"
@@ -50,7 +50,7 @@ offered = true
 name = "Slack"
 
 [backend]
-command = ["python", "-m", "galaxia_app.run", "backend:SlackApp"]
+command = ["python", "-m", "galaxia_slack.backend"]
 
 [panel]
 entry = "panel/index.html"

@@ -1,0 +1,18 @@
+# Slack as a Python package: its modules are galaxia_slack.*, its manifest's command names them (`python -m
+# galaxia_slack.backend`), and its tests import them by that name -- from this folder, or anywhere once `pip install -e
+# .` has installed it. Installed, it gets an environment of its own with its dependencies (Slack's SDK); the copy that
+# comes with Galaxia runs on Galaxia's Python, which has the SDK in its `dashboard` extra until a home installs its
+# apps. galaxia_app is not a dependency here: Galaxia gives an app its own copy.
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "galaxia-slack"
+version = "1"
+description = "your Slack messages as they arrive, and replies agents draft for you to send: a Galaxia app"
+requires-python = ">=3.11"
+dependencies = ["slack_sdk>=3.33"]
+
+[tool.setuptools]
+packages = ["galaxia_slack"]

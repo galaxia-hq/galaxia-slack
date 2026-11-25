@@ -1,16 +1,14 @@
 """Slack, for the Slack app's own tests: FakeSlack, in client.Client's shape -- a channel (#paper-deadline, with a
 message of Leo Park's an hour old) and a DM with Maya Chen, and what was posted. The unit tests make the backend with
-it (make_client); its browser tests have its process make it in Client's place (SLACK_FAKE, backend.py's FAKE_ENV:
-"<this file>:FakeSlack")."""
+it (make_client); its browser tests have its process make it in Client's place (SLACK_FAKE, galaxia_slack/backend.py's
+FAKE_ENV: "<this file>:FakeSlack")."""
 import os
-import sys
 import time
 
-FOLDER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if FOLDER not in sys.path:
-    sys.path.insert(0, FOLDER)                     # the app's modules by name, as galaxia_app.run imports them
+from galaxia_slack import client
+from galaxia_slack.backend import NEEDED
 
-import backend as be  # noqa: E402
+FOLDER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))     # its app.toml: what it may call
 
 ME, MAYA, LEO = "UME", "UMAYA", "ULEO"
 
@@ -21,7 +19,7 @@ def ts_ago(seconds: float) -> str:
 
 def full(m: dict) -> dict:
     """A message as client.Client gives it (history, replies): every field, from Slack's few."""
-    return be.slack.message(m, ME)
+    return client.message(m, ME)
 
 
 class FakeSlack:
@@ -61,7 +59,7 @@ class FakeSlack:
         self.updated, self.deleted, self.waiting = [], [], []
         self.reacted, self.downloads, self.uploads, self.marked = [], [], [], []
         self.files, self.blobs = {}, {}
-        self.granted = set(be.NEEDED if FakeSlack.grant is None else FakeSlack.grant)
+        self.granted = set(NEEDED if FakeSlack.grant is None else FakeSlack.grant)
         FakeSlack.made.append(self)
 
     def who(self):
@@ -119,7 +117,7 @@ class FakeSlack:
     def last_read(self, cid):
         self.asked_read.append(cid)
         if cid in self.not_there:
-            raise be.slack.SlackError("channel_not_found")
+            raise client.SlackError("channel_not_found")
         return self.cursors.get(cid, "")
 
     def user(self, uid):
@@ -157,7 +155,7 @@ class FakeSlack:
 
     def react(self, cid, ts, name, on):
         if "reactions:write" not in self.granted:
-            raise be.slack.SlackError("missing_scope")
+            raise client.SlackError("missing_scope")
         self.reacted.append((cid, ts, name, on))
         m = next(m for m in self.msgs.get(cid, []) if m["ts"] == ts)
         rs = m.setdefault("reactions", [])
@@ -177,7 +175,7 @@ class FakeSlack:
 
     def file(self, fid):
         if fid not in self.files:
-            raise be.slack.SlackError("file_not_found")
+            raise client.SlackError("file_not_found")
         return dict(self.files[fid])
 
     def download(self, url, path, most):

@@ -12,26 +12,29 @@ import time
 import unittest
 from unittest import mock
 
-from fake_slack import FOLDER, LEO, MAYA, ME, FakeSlack, full, ts_ago  # noqa: E402,F401 - (the app's folder on the path)
+from galaxia_app import Caller, Instance, ToolResult
+from galaxia_app.manifest import load
+from galaxia_app.testing import FakeGalaxia
 
-import backend as be  # noqa: E402
-from client import thread_of  # noqa: E402
-from galaxia_app import Caller, Instance, ToolResult  # noqa: E402
-from galaxia_app.manifest import load  # noqa: E402
-from galaxia_app.testing import FakeGalaxia  # noqa: E402
-from mrkdwn import plain  # noqa: E402
-from store import Store  # noqa: E402
+from fake_slack import FOLDER, LEO, MAYA, ME, FakeSlack, full, ts_ago  # noqa: F401
+from galaxia_slack import backend as be
+from galaxia_slack.client import thread_of
+from galaxia_slack.mrkdwn import plain
+from galaxia_slack.store import Store
 
 
 class Host:
     """The dashboard the backend runs against: galaxia_app's FakeGalaxia -- every call over the protocol, checked
     against app.toml -- its instance "i1" of group g open, and what the backend did kept across restarts (each
-    `start` a fake of its own, the same data folder): `told` (panels.tell), `inserted` (events.insert, each with its
-    channel and group), `notices` (notices.send), `cleared` (notices.clear); `agents`, those attached; `open_panels`,
-    how many panels are open (panels.count)."""
+    `start` a fake of its own, the same data folder and home): `told` (panels.tell), `inserted` (events.insert, each
+    with its channel and group), `notices` (notices.send), `cleared` (notices.clear); `agents`, those attached;
+    `open_panels`, how many panels are open (panels.count). `home`: what data.home answers (a folder of its own, by
+    default)."""
 
-    def __init__(self, folder):
+    def __init__(self, folder, home=None):
         self.data = folder
+        self.home = home or tempfile.mkdtemp(prefix="slack-home-")
+        self._own_home = home is None
         self.told, self.inserted = [], []
         self.notices, self.cleared = [], []
         self.inst = Instance(id="i1", app="slack", gatherer="g", title="Slack")
@@ -43,9 +46,12 @@ class Host:
     def fake(self) -> FakeGalaxia:
         return self.fakes[-1]
 
-    def start(self, app) -> FakeGalaxia:
-        """`app` started against a fake Galaxia of its own (its `start` handler: connecting, with tokens kept)."""
-        fake = FakeGalaxia(app, folder=FOLDER, data=self.data)
+    def start(self, make_client=FakeSlack) -> "be.Slack":
+        """Slack's setup run against a fake Galaxia of its own (connecting, with tokens kept), Slack's client
+        `make_client`'s -> what it made."""
+        made = []
+        fake = FakeGalaxia(lambda galaxia: made.append(be.setup(galaxia, make_client)), folder=FOLDER, data=self.data,
+                           home=self.home)
         d = fake.dashboard
         d.instances[self.inst.id], d.attached[self.inst.id] = self.inst, []
         d._panels_tell = lambda inst, a, _: self.told.append(json.loads(json.dumps(a["message"])))
@@ -56,7 +62,7 @@ class Host:
         d._agents_attached = lambda inst, a, _: list(self.agents)
         d._panels_count = lambda inst, a, _: self.open_panels
         self.fakes.append(fake)
-        return fake
+        return made[0]
 
     def _notify(self, inst, a, _):
         self.notices.append({"title": a["title"], "text": a.get("text") or "", "key": a.get("key"),
@@ -67,6 +73,8 @@ class Host:
         for f in self.fakes:                              # (the apps' own stop: the tests')
             f.dashboard.close()
             f.session.conn.close()
+        if self._own_home:
+            shutil.rmtree(self.home, ignore_errors=True)
 
     def call(self, tool, args, caller) -> ToolResult:
         got = self.fake.tool(self.inst, tool, args, caller.to_dict())
@@ -207,8 +215,7 @@ class BackendBase(unittest.TestCase):
         self.host = Host(self.dir)
         FakeSlack.made = []
         FakeSlack.grant = None
-        self.app = be.SlackApp(make_client=FakeSlack)
-        self.host.start(self.app)
+        self.app = self.host.start(FakeSlack)
         self.addCleanup(self.host.close)
         self.assertEqual(self.app.status, "off")
         r = self.post("connect", {"user_token": "xoxp-1", "app_token": "xapp-1", "wait": True})
@@ -256,8 +263,7 @@ class ConnectTest(BackendBase):
 
     def test_a_restart_connects_again_from_the_kept_tokens(self):
         self.app.stop()
-        again = be.SlackApp(make_client=FakeSlack)
-        self.host.start(again)
+        again = self.host.start(FakeSlack)
         deadline = time.time() + 5
         while again.status != "connected" and time.time() < deadline:
             time.sleep(0.02)
@@ -266,9 +272,8 @@ class ConnectTest(BackendBase):
         again.stop()
         other = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, other, True)
-        self.app = be.SlackApp(make_client=FakeSlack)      # (tearDown stops one)
         self.addCleanup((other_host := Host(other)).close)
-        other_host.start(self.app)
+        self.app = other_host.start(FakeSlack)              # (tearDown stops one)
 
     def test_when_each_conversation_was_last_active_comes_from_a_search_of_the_last_two_weeks(self):
         convs = {c["id"]: c for c in self.get("state")["conversations"]}
@@ -285,8 +290,8 @@ class ConnectTest(BackendBase):
 
     def test_tokens_that_are_not_slacks_are_refused(self):
         r = self.post("connect", {"user_token": "xoxb-1", "app_token": "xapp-1"})
-        self.assertEqual(r.status, 400)
-        self.assertIn("xoxp-", json.loads(r.body)["error"])
+        self.assertEqual((r.status, json.loads(r.body)["error"]), (400, "invalid"))
+        self.assertIn("xoxp-", json.loads(r.body)["message"])
 
     def test_disconnecting_forgets_the_tokens(self):
         self.post("disconnect", {})
@@ -610,9 +615,8 @@ class NotifyTest(BackendBase):
     def test_what_may_be_open_is_kept_across_a_restart(self):
         self.live(channel="D1", user=MAYA, text="call?", ts=ts_ago(-1))
         self.app.stop()
-        self.app = be.SlackApp(make_client=FakeSlack)
-        self.host.start(self.app)
-        self.app.request(self.host.inst, "POST", "notified", {}, json.dumps({"conversation": "D1"}).encode())
+        self.app = self.host.start(FakeSlack)
+        self.post("notified", {"conversation": "D1"})
         self.assertEqual(self.host.cleared, ["you:D1"])
 
     def test_messages_missed_while_the_line_was_down_are_listed_quietly_the_newest_of_each_kind(self):
@@ -630,7 +634,7 @@ class LineTest(BackendBase):
     """The live line kept up (the "line" schedule): a line down a while made again; the panel told."""
 
     def test_a_line_down_is_said_and_made_again_after_a_while(self):
-        self.assertEqual(self.app.scheduled("line", time.time()), None)
+        self.assertIsNone(self.host.fake.scheduled("line", time.time()))              # its schedule: keep_line
         self.assertEqual(len(FakeSlack.made), 1)                                     # up: nothing to do
         self.slack.up = False
         self.assertEqual(self.get("state")["setup"]["status"], "disconnected")     # never "connected" without a line
@@ -727,8 +731,7 @@ class ReadInSlackTest(BackendBase):
     def test_the_open_notifications_kept_before_their_times_were_still_cleared(self):
         self.app.store.set_setting("noticed", ["you:D1"])                         # as an earlier version kept them
         self.app.stop()
-        self.app = be.SlackApp(make_client=FakeSlack)
-        self.host.start(self.app)
+        self.app = self.host.start(FakeSlack)
         deadline = time.time() + 5
         while self.app.status != "connected" and time.time() < deadline:
             time.sleep(0.02)
@@ -834,8 +837,7 @@ class GapTest(BackendBase):
         t = time.time() - 30
         self.app.keep_line(t)
         self.app.stop()
-        self.app = be.SlackApp(make_client=FakeSlack)
-        self.host.start(self.app)
+        self.app = self.host.start(FakeSlack)
         self.assertEqual(self.app._missed_after(), f"{t - be.GAP_MARGIN:.6f}")
 
     def test_a_long_gap_is_fetched_newest_first_page_by_page(self):
@@ -985,11 +987,10 @@ class HomeTest(BackendBase):
         folder = os.path.join(other, "home", "apps", "slack", "data")
         os.makedirs(folder)
         shutil.copy(os.path.join(self.dir, be.CREDENTIALS), folder)
-        host = Host(folder)
-        app = be.SlackApp(make_client=FakeSlack)
-        self.addCleanup(app.stop)
+        host = Host(folder, home=os.path.join(other, "home"))                # the data folder of a home elsewhere
         self.addCleanup(host.close)
-        host.start(app)
+        app = host.start(FakeSlack)
+        self.addCleanup(app.stop)
         deadline = time.time() + 5
         while app.status in ("off", "connecting") and time.time() < deadline:
             time.sleep(0.02)
@@ -1007,16 +1008,29 @@ class HomeTest(BackendBase):
         app, host, folder = self.copy()
         made = FakeSlack.made[-1]
         self.assertEqual((app.status, made.user_token, made.app_token, made.on_event), ("copied", "xoxp-1", "", None))
-        st = json.loads(app.request(host.inst, "GET", "state", {}, b"").body)["setup"]
+        st = json.loads(host.request("GET", "state", {}, b"").body)["setup"]
         self.assertEqual((st["status"], st["live"], st["tokens"], st["copy_of"]), ("copied", False, True, self.app._home()))
         made.recent_pages = None
         app.keep_line()                                                          # no line to keep: none made, no look
         self.assertEqual((len(FakeSlack.made), made.recent_pages), (2, None))
 
+    def test_the_home_is_the_one_the_dashboard_says_whatever_folder_its_data_is_in(self):
+        self.app.stop()
+        elsewhere = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, elsewhere, True)
+        host = Host(self.dir, home=elsewhere)                  # its very data folder, served by a dashboard on a copy
+        self.addCleanup(host.close)
+        self.app = host.start(FakeSlack)                        # (tearDown stops it)
+        deadline = time.time() + 5
+        while self.app.status in ("off", "connecting") and time.time() < deadline:
+            time.sleep(0.02)
+        self.assertEqual((self.app.status, self.app._copy_of), ("copied", self.kept(self.dir)["home"]))
+        self.assertEqual(FakeSlack.made[-1].app_token, "")                 # no line taken from the home it was made in
+
     def test_connecting_again_in_the_copy_moves_the_line_there(self):
         app, host, folder = self.copy()
-        r = app.request(host.inst, "POST", "connect", {}, json.dumps({"user_token": "xoxp-1", "app_token": "xapp-1",
-                                                                        "wait": True}).encode())
+        r = host.request("POST", "connect", {}, json.dumps({"user_token": "xoxp-1", "app_token": "xapp-1",
+                                                            "wait": True}).encode())
         self.assertEqual(json.loads(r.body)["setup"]["status"], "connected")
         self.assertEqual(self.kept(folder)["home"], app._home())
 
@@ -1204,7 +1218,7 @@ class MorePermissionsTest(BackendBase):
         self.get("history", conversation="C1")
         r = self.post("react", {"conversation": "C1", "ts": ts, "name": "tada", "on": True})
         self.assertEqual(r.status, 400)
-        self.assertIn("missing_scope", json.loads(r.body)["error"])
+        self.assertIn("missing_scope", json.loads(r.body)["message"])
 
     def test_the_user_reacts_and_slacks_word_of_it_after_changes_nothing(self):
         ts = self.slack.msgs["C1"][0]["ts"]
@@ -1243,7 +1257,7 @@ class MorePermissionsTest(BackendBase):
                 cl.download(url, os.path.join(self.dir, "x"), 10)
 
     def test_files_the_panel_stages_are_shared_with_the_text_and_kept_as_sent(self):
-        got = json.loads(self.app.request(self.host.inst, "POST", "upload", {"name": "../notes.txt"}, b"hello").body)
+        got = json.loads(self.host.request("POST", "upload", {"name": "../notes.txt"}, b"hello").body)   # raw
         self.assertEqual((got["name"], got["size"]), ("notes.txt", 5))
         r = self.post("send", {"conversation": "C1", "text": "see @maya", "files": [got["id"]]})
         self.assertEqual(r.status, 200, r.body)
