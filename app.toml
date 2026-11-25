@@ -59,6 +59,7 @@ entry = "panel/index.html"
 message_agents = true
 actors = true
 notify = true
+context = true
 
 # the live line kept up (backend.py's keep_line): checked every minute -- and the backend started with the dashboard
 [[schedules]]
