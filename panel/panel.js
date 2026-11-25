@@ -1,9 +1,19 @@
 /* The Slack panel: the user's conversations, the one open with its thread beside it, new messages as the backend
 tells them (backend.py), and drafts agents made, which only the user sends. Everything a message says is drawn as DOM
-nodes from its text (`render`), never as HTML; links go out only to http, https and mailto. */
+nodes from its text (`render`), never as HTML; links go out only to http, https and mailto. It reaches the dashboard
+through the panel kit (`galaxia`: Galaxia.connect()) -- the group's actors (ui.actors), the agents working with Slack
+(agents.attached, then as its backend tells them: {kind: "agents"}) -- and its backend's routes on its own origin
+(`api`). */
 (async function () {
   "use strict";
-  const ag = await AgApp.connect();
+  const galaxia = await Galaxia.connect();
+  /** Its backend's route `path` (a query of its own after "?", if any), on the panel's origin, its instance named. */
+  const api = (path, init) => {
+    const q = new URLSearchParams({ gatherer: galaxia.instance.group, instance: galaxia.instance.id });
+    return fetch(`/api/${path}${path.includes("?") ? "&" : "?"}${q}`, init);
+  };
+  let crew = [];                                           // the group's actors, as the dashboard's list shows them
+  let working = await galaxia.agents.attached().catch(() => []);   // the agents working with Slack (attached to it)
   const $ = (id) => document.getElementById(id);
   // Slack's emoji names, as Slack has them (emoji-datasource: emoji.json, made from it): {names: {name: character},
   // groups: [[category, [name, ...]], ...]} -- the picker's order
@@ -37,17 +47,17 @@ nodes from its text (`render`), never as HTML; links go out only to http, https 
   }
   function el(...a) { return window.agKit.el(...a); }   // the panels' kit (application_layer/app_kit/js/kit.js)
   const keep = {
-    get(k, d) { try { const v = localStorage.getItem(`slack:${ag.instance}:${k}`); return v === null ? d : JSON.parse(v); } catch { return d; } },
-    set(k, v) { try { localStorage.setItem(`slack:${ag.instance}:${k}`, JSON.stringify(v)); } catch { /* storage off: kept for now only */ } },
+    get(k, d) { try { const v = localStorage.getItem(`slack:${galaxia.instance.id}:${k}`); return v === null ? d : JSON.parse(v); } catch { return d; } },
+    set(k, v) { try { localStorage.setItem(`slack:${galaxia.instance.id}:${k}`, JSON.stringify(v)); } catch { /* storage off: kept for now only */ } },
   };
   async function get(path) {
-    const r = await ag.api(path);
+    const r = await api(path);
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error || `${r.status}`);
     return j;
   }
   async function post(path, body) {
-    const r = await ag.api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+    const r = await api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error || `${r.status}`);
     return j;
@@ -81,7 +91,7 @@ nodes from its text (`render`), never as HTML; links go out only to http, https 
   };
   const me = () => (S.setup && S.setup.me) || "";
   const can = (scope) => { const s = S.setup || {}; return !Array.isArray(s.scopes) || s.scopes.includes(scope); };   // (not said: try)
-  const fileUrl = (id, v, dl) => `/api/file?id=${enc(id)}&v=${v}${dl ? "&dl=1" : ""}&gatherer=${enc(ag.gatherer)}&instance=${enc(ag.instance)}`;
+  const fileUrl = (id, v, dl) => `/api/file?id=${enc(id)}&v=${v}${dl ? "&dl=1" : ""}&gatherer=${enc(galaxia.instance.group)}&instance=${enc(galaxia.instance.id)}`;
   function bytes(n) { return n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(n < 10485760 ? 1 : 0)} MB`; }
   const SYSTEM = new Set(["channel_join", "channel_leave", "group_join", "group_leave", "channel_topic", "channel_purpose",
     "channel_name", "group_topic", "group_purpose", "group_name", "channel_archive", "channel_unarchive", "pinned_item", "unpinned_item"]);
@@ -238,28 +248,23 @@ nodes from its text (`render`), never as HTML; links go out only to http, https 
   }
 
   // ---------------------------------------------------------------- agents
-  function actorsHere() {
-    const cur = ag.actors.current;
-    const g = cur && (cur.gatherers || []).find((x) => x.name === ag.gatherer);
-    return (g && g.agents) || [];
-  }
   function actor(ch) {
-    const a = actorsHere().find((x) => x.channel === ch);
-    const st = ag.agents.state(ch);
-    return { channel: ch, name: (a && a.name) || (st && st.name) || (ch ? `actor ${ch.slice(0, 8)}` : "an agent"),
-      hue: a && a.avatar_hue !== undefined ? a.avatar_hue : hue(ch || "") };
+    const a = crew.find((x) => x.channel === ch);
+    const named = a && a.name && (typeof a.name === "string" ? a.name : a.name.text);
+    return { channel: ch, name: named || (ch ? `actor ${ch.slice(0, 8)}` : "an agent"),
+      hue: a && a.avatar_hue !== undefined && a.avatar_hue !== null ? a.avatar_hue : hue(ch || "") };
   }
-  const attached = () => ag.agents.attached.map(actor);
+  const attached = () => working.map(actor);
   function drawAgents() {
     const box = $("agents");
     const list = attached();
     box.replaceChildren(list.length ? "Agents:" : "No agent working with Slack",
-      ...list.map((a) => el("button", { type: "button", class: "chip", title: `Go to ${a.name}`, onclick: () => ag.agents.focus(a.channel) },
+      ...list.map((a) => el("button", { type: "button", class: "chip", title: `Go to ${a.name}`, onclick: () => galaxia.ui.focus(a.channel).catch(() => {}) },
         el("span", { class: "dot", style: `--h:${a.hue}`, "aria-hidden": "true" }), a.name)));
   }
   async function toAgent(ch, text) {
-    if (!ag.agents.attached.includes(ch)) await ag.agents.attach(ch);
-    await ag.agents.send(ch, text);
+    if (!working.includes(ch)) await galaxia.agents.attach(ch);
+    await galaxia.agents.send(ch, text);
   }
 
   // ---------------------------------------------------------------- popovers
@@ -295,7 +300,7 @@ nodes from its text (`render`), never as HTML; links go out only to http, https 
         pop.append(el("fieldset", null, el("legend", null, "Ask"), ...list.map((a, i) =>
           el("label", null, el("input", { type: "radio", name: "pick-agent", checked: i === 0, onchange: () => { pick = a.channel; } }), a.name))));
       } else if (!list.length) {
-        const others = actorsHere().filter((a) => a.channel);
+        const others = crew.filter((a) => a.channel);
         pop.append(el("div", { class: "note" }, others.length ? "No agent is working with Slack. Pick one, or add one with the + on Slack's row."
           : "No agent is working with Slack. Add one with the + on Slack's row."));
         const box = el("div");
@@ -304,7 +309,7 @@ nodes from its text (`render`), never as HTML; links go out only to http, https 
             pick = a.channel;
             for (const o of box.children) o.setAttribute("aria-pressed", String(o === b));
           } }, el("span", { class: "dot", style: `--h:${a.avatar_hue !== undefined ? a.avatar_hue : hue(a.channel)}`, "aria-hidden": "true" }),
-          a.name || a.channel.slice(0, 8));
+          actor(a.channel).name);
           box.append(b);
         }
         pop.append(box);
@@ -1119,7 +1124,7 @@ nodes from its text (`render`), never as HTML; links go out only to http, https 
         const err = el("div", { class: "note", role: "alert" });
         const go = el("button", { type: "button", class: "btn primary small", onclick: async () => {
           if (!fb.value.trim()) { fb.focus(); return; }
-          const ch = ag.agents.attached.includes(d.by_channel) ? d.by_channel : (ag.agents.attached[0] || d.by_channel);
+          const ch = working.includes(d.by_channel) ? d.by_channel : (working[0] || d.by_channel);
           if (!ch) { err.textContent = "No agent is working with Slack."; return; }
           save();
           go.disabled = true;
@@ -1200,7 +1205,7 @@ nodes from its text (`render`), never as HTML; links go out only to http, https 
         const ids = [];
         for (const p of pending) {
           p.state = "up"; drawTray();
-          const r = await ag.api(`upload?name=${enc(p.file.name)}`, { method: "POST", body: p.file });
+          const r = await api(`upload?name=${enc(p.file.name)}`, { method: "POST", body: p.file });
           const j = await r.json().catch(() => ({}));
           if (!r.ok) throw new Error(`${p.file.name}: ${j.error || r.status}`);
           ids.push(j.id);
@@ -1574,7 +1579,7 @@ nodes from its text (`render`), never as HTML; links go out only to http, https 
       el("label", null, "App-Level Token", app),
       el("div", { id: "tok-help", class: "note" }, "Stored on this computer, readable only by you."),
       el("div", { class: "row" }, go), err));
-    try { const r = await ag.api("manifest"); pre.textContent = await r.text(); } catch { pre.textContent = "Couldn't load the manifest."; }
+    try { const r = await api("manifest"); pre.textContent = await r.text(); } catch { pre.textContent = "Couldn't load the manifest."; }
   }
   function drawUpgrade() {
     const s = S.setup || {}, box = $("upgrade");
@@ -1592,7 +1597,7 @@ nodes from its text (`render`), never as HTML; links go out only to http, https 
     openPop(anchor, (pop) => {
       pop.classList.add("wide", "upgrade-pop");
       const pre = el("pre", null, "Loading…");
-      ag.api("manifest").then((r) => r.text()).then((t) => { pre.textContent = t; }).catch(() => { pre.textContent = "Couldn't load the manifest."; });
+      api("manifest").then((r) => r.text()).then((t) => { pre.textContent = t; }).catch(() => { pre.textContent = "Couldn't load the manifest."; });
       const copy = el("button", { type: "button", class: "btn small", onclick: async () => { copy.textContent = (await copyText(pre.textContent)) ? "Copied" : "Select it and copy"; } }, "Copy the manifest");
       const tok = el("input", { type: "password", placeholder: "xoxp-… (only if Slack shows a new one)", "aria-label": "New user token", autocomplete: "off" });
       const err = el("div", { class: "note", role: "alert" });
@@ -1663,9 +1668,10 @@ nodes from its text (`render`), never as HTML; links go out only to http, https 
     if (x.mention && !x.mine && !seen) toast(x);
   }
   let noticeAsked = null;                  // a notification's conversation to open once the list has it
-  ag.onMessage((x) => {
+  galaxia.ui.onMessage((x) => {
     if (x.badges) S.badges = x.badges;
     switch (x.kind) {
+      case "agents": working = x.attached || []; drawAgents(); drawDrafts(); break;   // one attached, or detached
       case "status": statusTold++; S.setup = x.setup; drawAll(); if (x.setup.status === "connected" && !S.convs.size) reload(); break;
       case "conversations": setLists(x); drawConvs(); drawHead(); if ($("setup").hidden === false && S.convs.size) drawAll(); if (noticeAsked) openNoticed(noticeAsked); break;
       case "unread": S.unread = x.unread; drawConvs(); if (S.view === "activity") showView("activity", true); break;
@@ -1792,7 +1798,6 @@ nodes from its text (`render`), never as HTML; links go out only to http, https 
     if (!$("pop").hidden) { e.stopPropagation(); closePop(); }
     else if (!$("results").hidden) { e.stopPropagation(); closeResults(); }
   }, true);
-  ag.agents.onChange(() => { drawAgents(); drawDrafts(); });
   // a notification of the dashboard's clicked: its conversation opened there (its thread, for a reply), and its
   // notifications cleared -- also when it holds nothing unread to mark read
   async function openNoticed(where) {
@@ -1802,14 +1807,14 @@ nodes from its text (`render`), never as HTML; links go out only to http, https 
     await open(where.conversation, where.thread ? { ts: where.thread, thread: where.thread } : { ts: where.ts });
     if (!where.link) post("notified", { conversation: where.conversation, thread: where.thread || "" }).catch(() => {});
   }
-  ag.notices.onOpen((where) => { openNoticed(where); });
+  galaxia.notices.onOpen((where) => { openNoticed(where); });
   // A link to it clicked in Chat (app.toml's [[links]]): a conversation, a message in it or a thread, opened as a
   // notification's is (once the list has it), without marking a notification read
-  ag.links.onOpen((l) => {
-    const v = (l && l.values) || {};
+  galaxia.links.onOpen((form, values) => {
+    const v = values || {};
     openNoticed({ conversation: v.conversation, ts: v.ts || "", thread: v.thread || "", link: true });
   });
-  ag.actors.on(() => { drawAgents(); drawDrafts(); });
+  galaxia.ui.actors((group) => { crew = (group && group.agents) || []; drawAgents(); drawDrafts(); });
 
   async function reload() {
     let got;

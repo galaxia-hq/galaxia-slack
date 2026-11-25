@@ -1,0 +1,2 @@
+# What the Slack app's backend needs beyond galaxia_app, installed into its own environment (.venv) as it is installed
+slack_sdk>=3.33

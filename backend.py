@@ -1,5 +1,7 @@
-"""The Slack app's backend (app.toml): the user's Slack in a panel of the dashboard, new messages as they are sent,
-and replies that agents draft and only the user sends.
+"""The Slack app's backend (app.toml), a process of its own written with galaxia_app (`python -m galaxia_app.run
+backend:SlackApp`, in this folder, on its own environment's Python: requirements.txt, slack_sdk): the user's Slack in a
+panel of the dashboard, new messages as they are sent, and replies that agents draft and only the user sends. What it
+asks of the dashboard it asks through the `galaxia` object, bound to an instance (`_Dashboard`: self.host).
 
 One line to Slack serves every gatherer (client.py: the user's own Slack app's tokens, kept in the app's data folder),
 and one cache (store.py: slack.db there). Each gatherer has one instance -- its panel -- and the agents attached to it.
@@ -11,7 +13,7 @@ and one cache (store.py: slack.db there). Each gatherer has one instance -- its 
                                   for changes or discards it; the agent is told which
     the user's own message        sent from the panel, as them
 
-The user is NOTIFIED of new messages through the dashboard (Host.notify), one notification open a conversation of each
+The user is NOTIFIED of new messages through the dashboard (notices.send), one notification open a conversation of each
 of two kinds and one a thread (its key): a DM or a message that @mentions them ("you:<conversation>") and a reply in a
 thread they follow -- as Slack has it: one they started, replied in or followed (`_follows`) -- or that mentions them
 ("thread:<conversation>:<thread>"), popped up -- and on the computer too, setting `notify_system` -- and any other new
@@ -93,11 +95,17 @@ missing, read from Slack's answer to auth.test, and the panel asks the user to a
 Reading in the panel moves the user's read cursor in Slack too (conversations.mark), a moment after (MARK_WAIT).
 
 What the panels are told: {kind: status | conversations | message | reply | changed | deleted | draft | unread |
-scheduled | emoji (the workspace's own emoji) | threads (more found: the Threads view drawn again), ...}; one carrying `unread` carries `badges` too ({threads, activity}: the Threads and Activity rows' counts).
+scheduled | emoji (the workspace's own emoji) | threads (more found: the Threads view drawn again) | agents (an agent
+attached or detached: `attached`, those working with it now), ...}; one carrying `unread` carries `badges` too
+({threads, activity}: the Threads and Activity rows' counts).
 
 What the user writes -- in the panel, or an agent's draft they send -- has its names made Slack's (`linked`): "@Maya
 Chen" (a person's display name, full name or handle) a mention of her, "@here" Slack's, "#design" a link to the channel;
-never inside code or a link already Slack's."""
+never inside code or a link already Slack's.
+
+Slack, in the app's own tests: SLACK_FAKE (FAKE_ENV) names a fake Slack in client.Client's shape -- "<module, or a .py
+file's path>:<class>" -- made in Client's place: what its tests run it against in its own process (tests/fake_slack.py's
+FakeSlack)."""
 
 import json
 import mimetypes
@@ -111,12 +119,14 @@ import urllib.error
 import uuid
 from typing import Callable, Dict, List, Optional
 
-from application_layer.app_kit import App, AppError, Caller, Instance, Response, ToolResult, context_stream
+from galaxia_app import App, Caller, GalaxiaError, Instance, Response, ToolResult
+from galaxia_app.events import context_stream
 
-from . import client as slack
-from .mrkdwn import plain
-from .store import Store
+import client as slack
+from mrkdwn import plain
+from store import Store
 
+FAKE_ENV = "SLACK_FAKE"         # module:Class of a fake Slack, for the app's own tests (module doc)
 STREAM = "Slack"
 VIEW_SETTLE = 2.0   # seconds a conversation (or thread) stays open in the panel before its agents are told of it
 CREDENTIALS = "credentials.json"
@@ -172,9 +182,87 @@ NOT_NEWS = ("channel_join", "channel_leave", "group_join", "group_leave", "chann
             "channel_name", "group_topic", "group_purpose", "group_name", "pinned_item", "unpinned_item")
 
 
+class AppError(Exception):
+    """A refusal: what the user (or an agent) is told; `status`, the panel's request's."""
+
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
+
+
+#: A refusal's kind (galaxia_app's errors) as a request's status.
+STATUS = {"refused": 403, "not_found": 404, "invalid": 400, "gone": 502}
+
+
+class _Dashboard:
+    """What the backend asks of the dashboard, by instance (galaxia_app's Instance): the `galaxia` object's calls, bound
+    to it (galaxia.at) -- its instances in every group, each one's agents, panels, events and notices, and the app's
+    data folder; a call refused or failed raised as AppError, as the rest of the backend takes one."""
+
+    def __init__(self, galaxia):
+        self.galaxia = galaxia
+        self._folder: Optional[str] = None
+
+    def _do(self, fn, *args):
+        try:
+            return fn(*args)
+        except GalaxiaError as exc:
+            raise AppError(str(exc), STATUS.get(exc.kind, 500)) from None
+
+    def folder(self) -> str:
+        if self._folder is None:
+            self._folder = self._do(self.galaxia.data.folder)
+        return self._folder
+
+    def instances(self) -> List[Instance]:
+        """Its instances open, in every group; none while the dashboard can't be asked (its connection gone)."""
+        try:
+            return [Instance.from_dict(d) for d in self.galaxia.instances.list()]
+        except GalaxiaError:
+            return []
+
+    def attached(self, instance: Instance) -> List[str]:
+        return list(self._do(self.galaxia.at(instance).agents.attached))
+
+    def insert(self, instance: Instance, events: List[dict], channel: Optional[str] = None) -> None:
+        self._do(self.galaxia.at(instance).events.insert, events, channel)
+
+    def tell_panel(self, instance: Instance, message: dict) -> None:
+        self._do(self.galaxia.at(instance).panels.tell, message)
+
+    def panels(self, instance: Instance) -> int:
+        return int(self._do(self.galaxia.at(instance).panels.count) or 0)
+
+    def notify(self, instance: Instance, title: str, text: str = "", key: Optional[str] = None, show=("ag",),
+               where: Optional[dict] = None) -> str:
+        return self._do(self.galaxia.at(instance).notices.send, title, text, key, list(show), where)
+
+    def clear_notice(self, instance: Instance, which: str) -> None:
+        self._do(self.galaxia.at(instance).notices.clear, which)
+
+
+def _fake_client():
+    """The fake Slack SLACK_FAKE names, if it names one -- "<module or a .py file's path>:<class>" -- made in
+    client.Client's place."""
+    named = os.environ.get(FAKE_ENV, "")
+    if ":" not in named:
+        return None
+    import importlib
+    import importlib.util
+    module, cls = named.rsplit(":", 1)
+    if module.endswith(".py"):
+        spec = importlib.util.spec_from_file_location("slack_fake", module)
+        got = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(got)
+    else:
+        got = importlib.import_module(module)
+    return getattr(got, cls)
+
+
 class SlackApp(App):
     def __init__(self, make_client: Optional[Callable[[str, str], "slack.Client"]] = None):
-        self._make = make_client or slack.Client
+        self._make = make_client or _fake_client() or slack.Client
+        self.host: Optional[_Dashboard] = None
         self.store: Optional[Store] = None
         self.cl = None
         self.me: Dict[str, str] = {}
@@ -212,11 +300,21 @@ class SlackApp(App):
         self._mark_timers: Dict[str, threading.Timer] = {}
         self._channels = (0.0, [])                           # (when, the workspace's public channels)
 
-    # -- the host
+    # -- the dashboard
 
-    def start(self, host) -> None:
-        super().start(host)
-        self.store = Store(os.path.join(host.folder(), "slack.db"))
+    def start(self, galaxia) -> None:
+        super().start(galaxia)
+        self.host = _Dashboard(galaxia)
+        galaxia.instances.on_open(self.open)
+        galaxia.requests.handle(lambda here, req: self.request(here.instance if here else None, req.method, req.path,
+                                                               req.query, req.body))
+        galaxia.schedules.on("line", lambda due: self.scheduled("line", due))
+        galaxia.agents.on_attached(self._agents_changed)
+        galaxia.agents.on_detached(self._agents_changed)
+        for tool in ("read", "search", "draft"):
+            galaxia.tools.handle(tool, lambda here, args, caller, tool=tool: self.call(here.instance, tool, args,
+                                                                                      caller))
+        self.store = Store(os.path.join(self.host.folder(), "slack.db"))
         self._users = self.store.users()
         got = self.store.setting("emoji", {}) or {}
         self._emoji, self._emoji_at = dict(got.get("map") or {}), _num(got.get("at"))
@@ -231,13 +329,22 @@ class SlackApp(App):
         with self._lock:
             cl, self.cl = self.cl, None
             self._gen += 1
+            for t in list(self._view_timers.values()) + list(self._mark_timers.values()):
+                t.cancel()                                  # (nothing told, nor marked, once it has stopped)
         if cl is not None:
             cl.close()
         if self.store is not None:
             self.store.close()
 
-    def open(self, instance: Instance, args: dict) -> Instance:
-        return Instance(**{**instance.to_dict(), "title": "Slack"})
+    def open(self, here, args: dict) -> dict:
+        return {"title": "Slack"}
+
+    def _agents_changed(self, here, channel: str) -> None:
+        """An agent attached to an instance, or detached: its panels told who works with Slack now (their agents)."""
+        try:
+            here.panels.tell({"kind": "agents", "attached": here.agents.attached()})
+        except GalaxiaError:
+            pass
 
     # -- the connection
 
@@ -1722,7 +1829,7 @@ class SlackApp(App):
             if app and not app.startswith("xapp-"):
                 raise AppError("The App-Level Token starts with xapp-. Find it in Basic Information > "
                                "App-Level Tokens.")
-            if not slack.available():
+            if self._make is slack.Client and not slack.available():
                 raise AppError("Slack's Python SDK isn't installed. Run pip install slack_sdk.", 500)
             self._save_tokens(user, app)
             self._connect(user, app, wait=bool(ask.get("wait")))
@@ -1839,7 +1946,7 @@ class SlackApp(App):
             return ToolResult.error(str(exc))
         except slack.SlackError as exc:
             return ToolResult.error(f"Slack: {exc}")
-        raise AppError(f"{tool}: not a tool of Slack")
+        return ToolResult.error(f"{tool}: not a tool of Slack")
 
     @staticmethod
     def _files_said(m: dict) -> str:
