@@ -77,8 +77,8 @@ galaxia.request (`get`, `post`). */
   };
   const me = () => (S.setup && S.setup.me) || "";
   const can = (scope) => { const s = S.setup || {}; return !Array.isArray(s.scopes) || s.scopes.includes(scope); };   // (not said: try)
-  // a shared file, as an <img> or a link loads it: its instance named in its path (a URL the page loads by itself)
-  const fileUrl = (id, v, dl) => `/api/w/${enc(galaxia.instance.group)}/${enc(galaxia.instance.id)}/file?id=${enc(id)}&v=${v}${dl ? "&dl=1" : ""}`;
+  // a shared file, as an <img> or a link loads it (a URL the page loads by itself: galaxia.url)
+  const fileUrl = (id, v, dl) => galaxia.url("file", { id, v, dl: dl ? 1 : null });
   function bytes(n) { return n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(n < 10485760 ? 1 : 0)} MB`; }
   const SYSTEM = new Set(["channel_join", "channel_leave", "group_join", "group_leave", "channel_topic", "channel_purpose",
     "channel_name", "group_topic", "group_purpose", "group_name", "channel_archive", "channel_unarchive", "pinned_item", "unpinned_item"]);
