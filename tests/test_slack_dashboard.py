@@ -6,7 +6,7 @@ import os
 import unittest
 import unittest.mock
 
-from application_layer.testing import NOW, Dashboard, HomeBase, until
+from application_layer.testing import NOW, Dashboard, HomeBase, Panel, until
 
 from fake_slack import FOLDER
 from galaxia_slack.backend import FAKE_ENV
@@ -29,9 +29,10 @@ class DashboardTest(HomeBase):
         return got
 
     def test_connected_a_draft_kept_told_to_its_panels_and_sent_by_the_user(self):
-        self.d.host.attach("g", self.inst.id, "c2")                            # an agent working with Slack
-        sub, leave = self.d.host.subscribe("slack", self.inst, [])               # a panel open
-        self.addCleanup(leave)
+        self.assertTrue(self.d.in_task(self.inst, "c2"))                       # an agent working with Slack
+        panel = Panel(self.d, "slack", self.inst)                                # a panel open
+        self.addCleanup(panel.close)
+        told_to = panel.call("ui.on_message")["stream"]                          # what its backend tells its panels
         got = self.ask("POST", "connect", {"user_token": "xoxp-1", "app_token": "xapp-1", "wait": True})
         self.assertEqual(got["setup"]["status"], "connected")
         state = self.ask("GET", "state")
@@ -43,15 +44,14 @@ class DashboardTest(HomeBase):
         (draft,) = self.ask("GET", "state")["drafts"]
         self.assertEqual((draft["text"], draft["label"]), ("Thanks, Leo!", "#paper-deadline"))
         told = []
-        self.assertTrue(until(lambda: told.append(sub.queue.get(timeout=5)) or any(
-            k == "message" and v.get("kind") == "draft" for k, v in told), 10))
+        self.assertTrue(until(lambda: told.append(panel.item(told_to)) or any(
+            v.get("kind") == "draft" for v in told), 10))
         sent = self.ask("POST", "draft", {"id": draft["id"], "action": "send"})["draft"]
         self.assertEqual(sent["status"], "sent")
         history = self.ask("GET", "history?conversation=C1")
         self.assertIn("Thanks, Leo!", [m["text"] for m in history["messages"]])
         def recorded():                                                      # the app's events, in the group
-            self.d.host.flush()
-            return [e["type"] for e in self.d.host.read("slack", self.inst, ["slack.drafted", "slack.sent"])]
+            return [e["type"] for e in self.d.events("slack", self.inst, ["slack.drafted", "slack.sent"])]
         self.assertTrue(until(lambda: recorded() == ["slack.drafted", "slack.sent"], 10), recorded())
 
     def test_a_file_the_panel_shares_reaches_its_process_as_its_bytes_and_the_manifest_as_its_text(self):
