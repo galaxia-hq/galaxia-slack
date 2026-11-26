@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import stat
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -1139,28 +1140,30 @@ class FeaturesTest(BackendBase):
         self.slack.msgs["C1"].append({"ts": parent, "user": LEO, "text": "Old question", "thread_ts": "", "reply_count": 1,
                                       "latest_reply": ts_ago(8000), "edited": False, "subtype": ""})
         self.slack.threads[("C1", parent)] = [{"ts": ts_ago(8000), "user": ME, "text": "Old answer", "thread_ts": parent}]
-        asked = []
+        asked, answer = [], threading.Event()           # Slack's search answers when the test says so
+        self.addCleanup(answer.set)
 
         def search(query, limit=20):
             asked.append(query)
+            answer.wait(30)
             if query.startswith("from:"):
                 return [{"channel": "C1", "channel_name": "paper-deadline", "ts": ts_ago(8000), "user": ME, "username": "sep",
                          "text": "Old answer", "permalink": "", "thread_ts": parent}]
             return [{"channel": "D1", "channel_name": "", "ts": ts_ago(7000), "user": MAYA, "username": "maya",
                      "text": f"<@{ME}> ping", "permalink": "", "thread_ts": ""}]
         self.slack.search = search
-        self.assertEqual(self.get("threads")["threads"], [])            # (what is kept, at once)
-        self.get("activity")
-        deadline = time.time() + 3
-        while time.time() < deadline and not (self.get("threads")["threads"] and self.app._mention_hits):
+        self.assertEqual(self.get("threads")["threads"], [])            # (what is kept, at once: no answer yet)
+        self.assertEqual(self.get("activity")["items"], [])
+        answer.set()                                     # then Threads' panels told, once the replies found are kept
+        deadline = time.time() + 10
+        while time.time() < deadline and not ("threads" in self.kinds() and self.app._mention_hits):
             time.sleep(0.02)
+        self.assertIn("threads", self.kinds())
         self.assertEqual([t["last"]["text"] for t in self.get("threads")["threads"]], ["Old answer"])
         self.assertEqual([x["message"]["text"] for x in self.get("activity")["items"]], [f"<@{ME}> ping"])
-        self.assertIn("threads", self.kinds())
-        self.assertEqual(asked[0].split(" ")[0], f"from:<@{ME}>")
-        n = len(asked)
+        self.assertEqual(sorted(q.split(" ")[0] for q in asked), sorted([f"from:<@{ME}>", f"<@{ME}>"]))
         self.get("threads"); self.get("activity")                        # not asked again for a while
-        self.assertEqual(len(asked), n)
+        self.assertEqual(len(asked), 2)
 
     def test_a_dm_or_group_dm_is_opened_with_people(self):
         got = json.loads(self.post("open", {"users": [MAYA]}).body)["conversation"]
