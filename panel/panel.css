@@ -1,4 +1,4 @@
-/* The Slack panel, in the dashboard's colours (the SDK sets its vars on :root): a bar, the conversations, the one open,
+/* The Slack panel, in the platform's colours (the SDK sets its vars on :root): a bar, the conversations, the one open,
 its thread beside it. */
 :root {
   --mono: ui-monospace, SFMono-Regular, Menlo, monospace;

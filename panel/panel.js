@@ -1,13 +1,13 @@
 /* The Slack panel: the user's conversations, the one open with its thread beside it, new messages as the backend
 tells them (galaxia_slack/backend.py), and drafts agents made, which only the user sends. Everything a message says is
 drawn as DOM nodes from its text (`render`), never as HTML; links go out only to http, https and mailto. It reaches the
-dashboard through the panel kit (`galaxia`: Galaxia.connect()) -- the group's actors (ui.actors), the agents working
+platform through the panel kit (`galaxia`: Galaxia.connect()) -- the group's actors (ui.actors), the agents working
 with Slack (agents.attached, then as its backend tells them: {kind: "agents"}) -- and its backend's routes with
 galaxia.request (`get`, `post`). */
 (async function () {
   "use strict";
   const galaxia = await Galaxia.connect();
-  let crew = [];                                           // the group's actors, as the dashboard's list shows them
+  let crew = [];                                           // the group's actors, as the platform's list shows them
   let working = await galaxia.agents.attached().catch(() => []);   // the agents working with Slack (attached to it)
   const $ = (id) => document.getElementById(id);
   // Slack's emoji names, as Slack has them (emoji-datasource: emoji.json, made from it): {names: {name: character},
@@ -1522,7 +1522,7 @@ galaxia.request (`get`, `post`). */
         el("fieldset", null, el("legend", null, "Tell agents about"),
           opt("all", "All new messages"), opt("mentions", "Only my DMs and mentions"), opt("none", "Nothing (they read when asked)")),
         el("fieldset", null, el("legend", null, "Notify me"),
-          el("div", { class: "note" }, "DMs and mentions pop up in the dashboard. Other new messages show on Slack's row in the list."),
+          el("div", { class: "note" }, "DMs and mentions pop up in the platform. Other new messages show on Slack's row in the list."),
           el("label", null, el("input", { type: "checkbox", checked: S.settings.notify_system !== false,
             onchange: async (e) => { try { const got = await post("settings", { notify_system: e.target.checked }); S.settings = got.settings; } catch { e.target.checked = !e.target.checked; } } }),
           "Also as system notifications")),
@@ -1555,7 +1555,7 @@ galaxia.request (`get`, `post`). */
     box.replaceChildren(el("div", { class: "setup-in" },
       el("h2", null, "Connect Slack"),
       el("p", null, "ag connects through a Slack app you create. Your messages go only between this computer and Slack, and what you send is posted as you. Agents only write drafts. You send them."),
-      s.sdk === false ? el("p", { class: "err" }, "Slack's Python SDK isn't installed. Run pip install slack_sdk, then restart the dashboard.") : "",
+      s.sdk === false ? el("p", { class: "err" }, "Slack's Python SDK isn't installed. Run pip install slack_sdk, then restart the platform.") : "",
       el("ol", null,
         el("li", null, "Open ", el("a", { href: "https://api.slack.com/apps?new_app=1", target: "_blank", rel: "noopener noreferrer" }, "api.slack.com/apps"),
           ", choose Create New App > From a manifest, pick your workspace, and paste this manifest:", pre, el("div", { class: "row" }, copy)),
@@ -1785,7 +1785,7 @@ galaxia.request (`get`, `post`). */
     if (!$("pop").hidden) { e.stopPropagation(); closePop(); }
     else if (!$("results").hidden) { e.stopPropagation(); closeResults(); }
   }, true);
-  // a notification of the dashboard's clicked: its conversation opened there (its thread, for a reply), and its
+  // a notification of the platform's clicked: its conversation opened there (its thread, for a reply), and its
   // notifications cleared -- also when it holds nothing unread to mark read
   async function openNoticed(where) {
     if (!where || !where.conversation) return;

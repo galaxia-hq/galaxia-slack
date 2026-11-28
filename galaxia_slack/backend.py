@@ -1,8 +1,8 @@
 """Slack's backend: a plain program, run as its manifest says (`python -m galaxia_slack.backend`, in the app's folder,
 on its own environment's Python: pyproject.toml, slack_sdk) -- `setup(galaxia)` registers what it answers on the
 `galaxia` object (connect()'s, or a test's FakeGalaxia's), then `galaxia.run()` serves it: the user's Slack in a panel
-of the dashboard, new messages as they are sent, and replies that agents draft and only the user sends. What it asks of
-the dashboard it asks of the `galaxia` object, bound to an instance (galaxia.at).
+of the platform, new messages as they are sent, and replies that agents draft and only the user sends. What it asks of
+the platform it asks of the `galaxia` object, bound to an instance (galaxia.at).
 
 One line to Slack serves every gatherer (client.py: the user's own Slack app's tokens, kept in the app's data folder),
 and one cache (store.py: slack.db there). Each gatherer has one instance -- its panel -- and the agents attached to it.
@@ -14,7 +14,7 @@ and one cache (store.py: slack.db there). Each gatherer has one instance -- its 
                                   for changes or discards it; the agent is told which
     the user's own message        sent from the panel, as them
 
-The user is NOTIFIED of new messages through the dashboard (notices.send), one notification open a conversation of each
+The user is NOTIFIED of new messages through the platform (notices.send), one notification open a conversation of each
 of two kinds and one a thread (its key): a DM or a message that @mentions them ("you:<conversation>") and a reply in a
 thread they follow -- as Slack has it: one they started, replied in or followed (`_follows`) -- or that mentions them
 ("thread:<conversation>:<thread>"), popped up -- and on the computer too, setting `notify_system` -- and any other new
@@ -33,7 +33,7 @@ whichever way it moves (_learn_reads): what the user hasn't read in Slack since 
 fetched and unread here too, its DMs and mentions listed quietly, as missed messages are.
 
 The LIVE LINE is kept up by the "line" schedule (app.toml, every minute; it also starts the backend with the
-dashboard): a line down DOWN_WAIT seconds -- Slack's SDK reconnects by itself, but not always (a sleep, a network
+platform): a line down DOWN_WAIT seconds -- Slack's SDK reconnects by itself, but not always (a sleep, a network
 change) -- is made again; a connection that failed, tried again (not a refused token). What was missed is fetched
 (_catch_up) on connecting, and when the line is found up after it went down or after a while unseen (GAP_WAIT: the
 computer slept, and the SDK may have reconnected by itself) -- from when the line was last seen up (kept across
@@ -49,7 +49,7 @@ most every REMAKE_EVERY seconds). One search a minute.
 
 The line is the HOME's it was connected in (credentials.json keeps that home: data.home's): Slack hands each message to
 only one of the connections on an app's tokens, so a copy of the home (a test's, a backup's) that opened its own would
-take the user's messages from the dashboard they use. A copy gets no line -- its panel reads Slack, says it is a copy
+take the user's messages from the platform they use. A copy gets no line -- its panel reads Slack, says it is a copy
 and shows new messages as a conversation is opened (status "copied") -- until the user connects it again there. Tokens
 kept before homes were (none named) are DEFAULT_HOME's, and taken as a copy's anywhere else.
 
@@ -482,7 +482,7 @@ class Slack:
         self.store.close()
 
     def instances(self) -> List[Here]:
-        """Its instances open, in every group, each bound (galaxia.at); none while the dashboard can't be asked (its
+        """Its instances open, in every group, each bound (galaxia.at); none while the platform can't be asked (its
         connection gone)."""
         try:
             return [self.galaxia.at(i) for i in self.galaxia.instances.list()]
@@ -492,7 +492,7 @@ class Slack:
     # -- the connection
 
     def _home(self) -> str:
-        """The home the dashboard runs on (data.home: a copy of it elsewhere is another), as a real path."""
+        """The home the platform runs on (data.home: a copy of it elsewhere is another), as a real path."""
         return self.home
 
     def _tokens(self):
@@ -1172,7 +1172,7 @@ class Slack:
                 here.notices.send(title, text, key, list(show), where)
                 told = True
             except GalaxiaError:
-                pass                                        # (a dashboard that takes none)
+                pass                                        # (a platform that takes none)
         if told:
             self._said[key] = now
             self._noticed[key] = m["ts"]

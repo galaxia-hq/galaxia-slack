@@ -11,7 +11,7 @@ instances = "one"
 access = "task"
 mark = "mark.svg"
 galaxia = "1.2"
-instructions = """Slack here is the user's own Slack, shown in the dashboard's Slack panel. New messages reach you as
+instructions = """Slack here is the user's own Slack, shown in the platform's Slack panel. New messages reach you as
 stream messages ("Message in Slack #design from Maya Chen ...") that end with [conversation <id>, ts <ts>]. Read with
 slack_read -- no `conversation`: what the user has open in the panel, their conversations (unread first) and the drafts
 waiting for them; with one (its id, #name, a person's @name or name, or "open": what the user has open, its thread if
@@ -61,7 +61,7 @@ actors = true
 notify = true
 context = true
 
-# the live line kept up (backend.py's keep_line): checked every minute -- and the backend started with the dashboard
+# the live line kept up (backend.py's keep_line): checked every minute -- and the backend started with the platform
 [[schedules]]
 name = "line"
 every = "1m"

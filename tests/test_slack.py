@@ -25,7 +25,7 @@ from galaxia_slack.store import Store
 
 
 class Host:
-    """The dashboard the backend runs against: galaxia_app's FakeGalaxia -- every call over the protocol, checked
+    """The platform the backend runs against: galaxia_app's FakeGalaxia -- every call over the protocol, checked
     against app.toml -- its instance "i1" of group g open, and what the backend did kept across restarts (each
     `start` a fake of its own, the same data folder and home): `told` (panels.tell), `inserted` (events.insert, each
     with its channel and group), `notices` (notices.send), `cleared` (notices.clear); `agents`, those attached;
@@ -53,7 +53,7 @@ class Host:
         made = []
         fake = FakeGalaxia(lambda galaxia: made.append(be.setup(galaxia, make_client)), folder=FOLDER, data=self.data,
                            home=self.home)
-        d = fake.dashboard
+        d = fake.platform
         d.instances[self.inst.id], d.attached[self.inst.id] = self.inst, []
         d._panels_tell = lambda inst, a, _: self.told.append(json.loads(json.dumps(a["message"])))
         d._events_insert = lambda inst, a, _: self.inserted.extend(
@@ -72,7 +72,7 @@ class Host:
 
     def close(self) -> None:
         for f in self.fakes:                              # (the apps' own stop: the tests')
-            f.dashboard.close()
+            f.platform.close()
             f.session.conn.close()
         if self._own_home:
             shutil.rmtree(self.home, ignore_errors=True)
@@ -554,7 +554,7 @@ class SettleTest(BackendBase):
 
 
 class NotifyTest(BackendBase):
-    """The user notified of new messages through the dashboard: DMs and mentions popped up, a channel's other new
+    """The user notified of new messages through the platform: DMs and mentions popped up, a channel's other new
     messages only listed (quiet), a conversation read clearing its."""
 
     def keys(self):
@@ -572,7 +572,7 @@ class NotifyTest(BackendBase):
                          ("you:C1", "Leo Park mentioned you in #paper-deadline", "@Sep can you check Table 3?"))
         self.post("settings", {"notify_system": False})
         self.live(channel="D1", user=MAYA, text="?", ts=ts_ago(-3))
-        self.assertEqual(self.host.notices[-1]["show"], ["ag"])                    # in the dashboard only
+        self.assertEqual(self.host.notices[-1]["show"], ["ag"])                    # in the platform only
         self.assertEqual(self.post("settings", {"notify_system": "no"}).status, 400)
         self.assertIs(self.get("state")["settings"]["notify_system"], False)
 
@@ -1015,11 +1015,11 @@ class HomeTest(BackendBase):
         app.keep_line()                                                          # no line to keep: none made, no look
         self.assertEqual((len(FakeSlack.made), made.recent_pages), (2, None))
 
-    def test_the_home_is_the_one_the_dashboard_says_whatever_folder_its_data_is_in(self):
+    def test_the_home_is_the_one_the_platform_says_whatever_folder_its_data_is_in(self):
         self.app.stop()
         elsewhere = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, elsewhere, True)
-        host = Host(self.dir, home=elsewhere)                  # its very data folder, served by a dashboard on a copy
+        host = Host(self.dir, home=elsewhere)                  # its very data folder, served by a platform on a copy
         self.addCleanup(host.close)
         self.app = host.start(FakeSlack)                        # (tearDown stops it)
         deadline = time.time() + 5

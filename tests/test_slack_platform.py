@@ -1,12 +1,12 @@
-"""Slack against a real dashboard (application_layer.testing): its backend a process of its own, on the tests' Slack
+"""Slack against a real platform (application_layer.testing): its backend a process of its own, on the tests' Slack
 (SLACK_FAKE: fake_slack.py's FakeSlack, made in its process in client.Client's place) -- connected from its panel's
-route, an agent's draft kept and told to its panels, sent by the user; the app's events in the group; the dashboard's
+route, an agent's draft kept and told to its panels, sent by the user; the app's events in the group; the platform's
 "line" schedule keeping the line up in its process, no panel open."""
 import os
 import unittest
 import unittest.mock
 
-from application_layer.testing import NOW, Dashboard, HomeBase, Panel, until
+from application_layer.testing import NOW, Platform, HomeBase, Panel, until
 
 from fake_slack import FOLDER
 from galaxia_slack.backend import FAKE_ENV
@@ -14,13 +14,13 @@ from galaxia_slack.backend import FAKE_ENV
 FAKE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_slack.py") + ":FakeSlack"
 
 
-class DashboardTest(HomeBase):
+class PlatformTest(HomeBase):
     def setUp(self):
         super().setUp()
         env = unittest.mock.patch.dict(os.environ, {FAKE_ENV: FAKE})
         env.start()
         self.addCleanup(env.stop)
-        self.d = Dashboard(apps=[FOLDER]).within(self)
+        self.d = Platform(apps=[FOLDER]).within(self)
         self.inst = self.d.open("slack", "g")
 
     def ask(self, method, path, body=None):
@@ -66,7 +66,7 @@ class DashboardTest(HomeBase):
 
     def test_the_line_schedule_keeps_the_line_up_in_its_process_with_no_panel_open(self):
         self.ask("POST", "connect", {"user_token": "xoxp-1", "app_token": "xapp-1", "wait": True})
-        s = self.d.schedules()                                                   # as the dashboard runs them
+        s = self.d.schedules()                                                   # as the platform runs them
         s.tick(NOW)                                                              # first seen: from its next time on
         self.assertIn("slack/line", s.tick(NOW + 61))
         self.assertTrue(s.state["slack/line"]["last"]["ok"], s.state["slack/line"])
