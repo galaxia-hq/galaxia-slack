@@ -1039,9 +1039,9 @@ class HomeTest(BackendBase):
         path = os.path.join(self.dir, be.CREDENTIALS)
         with open(path, "w") as f:
             json.dump({"user_token": "xoxp-1", "app_token": "xapp-1"}, f)
-        with mock.patch.object(be, "DEFAULT_HOME", "/nowhere/.ag"):              # not the default home: a copy's
+        with mock.patch.object(be, "DEFAULT_HOME", "/nowhere/.galaxia"):         # not the default home: a copy's
             self.assertEqual(self.app._tokens(), ("xoxp-1", ""))
-            self.assertEqual(self.app._copy_of, "another ag home")
+            self.assertEqual(self.app._copy_of, "another Galaxia home")
         self.assertNotIn("home", self.kept(self.dir))
         with mock.patch.object(be, "DEFAULT_HOME", self.app._home()):            # the default home: its, named now
             self.assertEqual(self.app._tokens(), ("xoxp-1", "xapp-1"))

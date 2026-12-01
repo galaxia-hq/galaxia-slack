@@ -10,7 +10,7 @@ import path from "node:path";
 const PYTHON = process.env.GALAXIA_PYTHON || "python3";
 const PORT = Number(process.env.GALAXIA_E2E_PORT || 47931);
 process.env.SLACK_FAKE = `${path.join(import.meta.dirname, "tests", "fake_slack.py")}:FakeSlack`; // (its process's)
-for (const name of ["GALAXIA_SLACK_USER_TOKEN", "GALAXIA_SLACK_APP_TOKEN", "AG_SLACK_USER_TOKEN", "AG_SLACK_APP_TOKEN"])
+for (const name of ["GALAXIA_SLACK_USER_TOKEN", "GALAXIA_SLACK_APP_TOKEN"])
   delete process.env[name]; // never the machine's own
 execFileSync(PYTHON, ["-m", "application_layer.testing.e2e_path", "--link", "e2e/galaxia"]);
 

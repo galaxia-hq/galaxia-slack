@@ -469,7 +469,7 @@ galaxia.request (`get`, `post`). */
     const [cls, text] = s.status === "connected" ? ["on", "Live"]
       : s.status === "connecting" ? ["warn", "Connecting to Slack…"]
       : s.status === "live-off" ? ["warn", "Not live (no app-level token)"]
-      : s.status === "copied" ? ["warn", "Not live in this ag home"]
+      : s.status === "copied" ? ["warn", "Not live in this Galaxia home"]
       : s.status === "disconnected" ? ["warn", "Reconnecting…"]
       : s.status === "error" ? ["bad", `Can't reach Slack: ${s.error || "unknown error"}`]
       : ["", "Not connected"];
