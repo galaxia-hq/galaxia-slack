@@ -1554,7 +1554,7 @@ galaxia.request (`get`, `post`). */
     } }, "Connect");
     box.replaceChildren(el("div", { class: "setup-in" },
       el("h2", null, "Connect Slack"),
-      el("p", null, "ag connects through a Slack app you create. Your messages go only between this computer and Slack, and what you send is posted as you. Agents only write drafts. You send them."),
+      el("p", null, "Galaxia connects through a Slack app you create. Your messages go only between this computer and Slack, and what you send is posted as you. Agents only write drafts. You send them."),
       s.sdk === false ? el("p", { class: "err" }, "Slack's Python SDK isn't installed. Run pip install slack_sdk, then restart the platform.") : "",
       el("ol", null,
         el("li", null, "Open ", el("a", { href: "https://api.slack.com/apps?new_app=1", target: "_blank", rel: "noopener noreferrer" }, "api.slack.com/apps"),

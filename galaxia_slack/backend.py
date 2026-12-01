@@ -148,7 +148,8 @@ REMAKE_EVERY = 600.0           # seconds: a line that missed messages made again
 LEARN_MOST = 5                 # at most this many guessed read marks a minute replaced by Slack's (all on connecting)
 NAMES_MOST = 20                # at most this many people users.list leaves out looked up a refresh
 NOT_THERE = ("channel_not_found", "not_in_channel", "is_archived")   # a conversation Slack has no read cursor of
-ENV = ("AG_SLACK_USER_TOKEN", "AG_SLACK_APP_TOKEN")
+ENV = ("GALAXIA_SLACK_USER_TOKEN", "GALAXIA_SLACK_APP_TOKEN")
+OLD_ENV = ("AG_SLACK_USER_TOKEN", "AG_SLACK_APP_TOKEN")    # their names before Galaxia's step 21: read where ENV's are not
 ID = re.compile(r"^[CGD][A-Z0-9]{6,}$")   # a Slack conversation's id
 DOWN_WAIT = 45.0               # seconds the live line may be down (the SDK reconnecting by itself) before it is made again
 QUIET_EVERY = 120.0            # seconds: a conversation's quiet notification said again at most this often while open
@@ -505,7 +506,8 @@ class Slack:
             user, app, home = (str(got.get(k) or "") for k in ("user_token", "app_token", "home"))
         except (OSError, ValueError, AttributeError):
             self._copy_of = None
-            return os.environ.get(ENV[0], ""), os.environ.get(ENV[1], "")
+            return (os.environ.get(ENV[0]) or os.environ.get(OLD_ENV[0], ""),
+                    os.environ.get(ENV[1]) or os.environ.get(OLD_ENV[1], ""))
         here = self._home()
         if not home and here == os.path.realpath(os.path.expanduser(DEFAULT_HOME)):
             self._save_tokens(user, app)
