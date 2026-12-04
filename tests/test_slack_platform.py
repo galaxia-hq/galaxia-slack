@@ -1,4 +1,4 @@
-"""Slack against a real platform (application_layer.testing): its backend a process of its own, on the tests' Slack
+"""Slack against a real platform (galaxia.testing): its backend a process of its own, on the tests' Slack
 (SLACK_FAKE: fake_slack.py's FakeSlack, made in its process in client.Client's place) -- connected from its panel's
 route, an agent's draft kept and told to its panels, sent by the user; the app's events in the group; the platform's
 "line" schedule keeping the line up in its process, no panel open."""
@@ -6,7 +6,7 @@ import os
 import unittest
 import unittest.mock
 
-from application_layer.testing import NOW, Platform, HomeBase, Panel, until
+from galaxia.testing import NOW, Platform, HomeBase, Panel, until
 
 from fake_slack import FOLDER
 from galaxia_slack.backend import FAKE_ENV

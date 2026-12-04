@@ -40,7 +40,7 @@ galaxia.request (`get`, `post`). */
     s.setAttribute("aria-hidden", "true");
     return s;
   }
-  function el(...a) { return window.agKit.el(...a); }   // the panels' kit (application_layer/app_kit/js/kit.js)
+  function el(...a) { return window.agKit.el(...a); }   // the panels' kit (frontend/packages/kit/src/kit.js)
   const keep = {
     get(k, d) { try { const v = localStorage.getItem(`slack:${galaxia.instance.id}:${k}`); return v === null ? d : JSON.parse(v); } catch { return d; } },
     set(k, v) { try { localStorage.setItem(`slack:${galaxia.instance.id}:${k}`, JSON.stringify(v)); } catch { /* storage off: kept for now only */ } },
