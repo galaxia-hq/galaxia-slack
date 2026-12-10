@@ -249,9 +249,17 @@ galaxia.request (`get`, `post`). */
       ...list.map((a) => el("button", { type: "button", class: "chip", title: `Go to ${a.name}`, onclick: () => galaxia.ui.focus(a.channel).catch(() => {}) },
         el("span", { class: "dot", style: `--h:${a.hue}`, "aria-hidden": "true" }), a.name)));
   }
+  // a message to an agent: any of Slack's group's, working with Slack or not -- every agent of its group may use it
+  // (Galaxia's DESIGN.md step 44), so none is attached to it first. A Galaxia before step 44's 357e0ece refuses the
+  // send to an agent not attached; then it is attached first, as before, and sent again
   async function toAgent(ch, text) {
-    if (!working.includes(ch)) await galaxia.agents.attach(ch);
-    await galaxia.agents.send(ch, text);
+    try {
+      await galaxia.agents.send(ch, text);
+    } catch (e) {
+      if (working.includes(ch)) throw e;
+      await galaxia.agents.attach(ch);
+      await galaxia.agents.send(ch, text);
+    }
   }
 
   // ---------------------------------------------------------------- popovers
@@ -274,7 +282,8 @@ galaxia.request (`get`, `post`). */
   }
   function closePop() { if (popClose) { const c = popClose; popClose = null; c(); } }
 
-  // "Reply with agent" / "Draft with agent": what the user wants, to an agent working with Slack (one picked, or attached)
+  // "Reply with agent" / "Draft with agent": what the user wants, to an agent -- one working with Slack, else one of
+  // its group's, picked
   function askAgent(anchor, what) {
     openPop(anchor, (pop) => {
       const list = attached();
@@ -288,8 +297,8 @@ galaxia.request (`get`, `post`). */
           el("label", null, el("input", { type: "radio", name: "pick-agent", checked: i === 0, onchange: () => { pick = a.channel; } }), a.name))));
       } else if (!list.length) {
         const others = crew.filter((a) => a.channel);
-        pop.append(el("div", { class: "note" }, others.length ? "No agent is working with Slack. Pick one, or add one with the + on Slack's row."
-          : "No agent is working with Slack. Add one with the + on Slack's row."));
+        pop.append(el("div", { class: "note" }, others.length ? "No agent is working with Slack. Pick one of its group's."
+          : "No agent in Slack's group yet. Start one from the list's +."));
         const box = el("div");
         for (const a of others.slice(0, 8)) {
           const b = el("button", { type: "button", class: "pick", "aria-pressed": "false", onclick: () => {

@@ -2,8 +2,11 @@
 // playwright.config.ts) -- a channel, #paper-deadline, with a message of Leo Park's an hour old, and a DM with Maya Chen.
 // The panel connected from its setup, its conversations listed, one opened and written in, an agent's draft sent, and
 // disconnected from its settings.
-import type { FrameLocator } from "@playwright/test";
-import { expect, test } from "./galaxia/test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { FrameLocator, Page } from "@playwright/test";
+import { expect, holdCalls, Refusal, test } from "./galaxia/test";
 import { GATHERER } from "./galaxia/home";
 import { alone, appPost, kitLoaded, openApp } from "./galaxia/app-panels";
 
@@ -76,4 +79,50 @@ test("Slack: connected from its setup, a conversation opened and written in, and
   await panel.getByRole("button", { name: "Slack settings" }).click();
   await panel.getByRole("button", { name: "Disconnect Slack" }).click();
   await expect(panel.getByRole("heading", { name: "Connect Slack" })).toBeVisible();
+});
+
+/** Slack connected from its setup with the fake's tokens, and its conversations listed (All). */
+async function connected(page: Page, panel: FrameLocator, instance: string) {
+  await kitLoaded(panel);
+  await appPost(panel, instance, "disconnect"); // (an attempt before, retried in this home, may have left it on)
+  await panel.getByLabel("User OAuth Token").fill("xoxp-1");
+  await panel.getByLabel("App-Level Token").fill("xapp-1");
+  await panel.getByRole("button", { name: "Connect" }).click();
+  await expect(panel.locator("#status")).toContainText("Live");
+  await panel.getByRole("tab", { name: "All" }).click();
+}
+
+test("Draft with agent: asked of an agent of Slack's group not working with it, the message reaches it; none attached", async ({
+  page,
+}) => {
+  // (Galaxia's DESIGN.md step 44) every agent of Slack's group may use it: a message to one needs no attach first --
+  // an attach asked of the platform is held here, and refused, so one asked would fail the test
+  const cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "slack-agent-")));
+  const started = await page.request.post("/api/sessions", { data: { gatherer: GATHERER, cwd, harness: "claude" } });
+  expect(started.ok(), await started.text()).toBe(true);
+  const agent = String((await started.json()).session_id);
+  const attaches = await holdCalls(page, { "agents.attach": () => new Refusal("refused", "no attach expected") });
+  try {
+    await alone(page, "slack"); // (no agent of its own: none working with Slack)
+    await page.goto("/");
+    const { panel, instance } = (opened = await openApp(page, "Slack", "slack"));
+    await connected(page, panel, instance);
+    await panel.locator("#convs").getByText("paper-deadline").click();
+    await panel.getByRole("button", { name: "Draft with agent" }).click();
+    const pop = panel.locator("#pop");
+    await expect(pop).toContainText("No agent is working with Slack. Pick one of its group's.");
+    await pop.locator("textarea").fill("Say the camera-ready is uploaded.");
+    await pop.locator("button.pick", { hasText: agent.slice(0, 8) }).click();
+    await pop.getByRole("button", { name: "Ask", exact: true }).click();
+    await expect(pop).toBeHidden(); // asked: no "Couldn't ask it"
+    expect(attaches).toEqual([]); // and no attach asked first
+    // the platform answered its message (agents.send, passed on): the panel says whom it asked
+    await expect(panel.locator("#composer .under")).toContainText(`Asked actor ${agent.slice(0, 8)}.`);
+    const listed = await (await page.request.get(`/api/apps?gatherer=${GATHERER}`)).json();
+    expect(listed.attached[instance] || []).not.toContain(agent); // nothing recorded: no task of the two
+    expect(listed.tasks.tasked[agent]).toBeUndefined();
+  } finally {
+    await page.request.post("/api/discard", { data: { session_id: agent } });
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
 });
