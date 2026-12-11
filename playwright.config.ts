@@ -8,7 +8,10 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 
 const PYTHON = process.env.GALAXIA_PYTHON || "python3";
-const PORT = Number(process.env.GALAXIA_E2E_PORT || 47931);
+// Its default port is below the ports a system hands out itself (Linux's 32768-60999, macOS's and Windows'
+// 49152-65535), where one the platform takes for an app's panel could be it first, and no other app's tests use it
+// (galaxia/testing/README.md, "Browser tests").
+const PORT = Number(process.env.GALAXIA_E2E_PORT || 27920);
 process.env.SLACK_FAKE = `${path.join(import.meta.dirname, "tests", "fake_slack.py")}:FakeSlack`; // (its process's)
 for (const name of ["GALAXIA_SLACK_USER_TOKEN", "GALAXIA_SLACK_APP_TOKEN"])
   delete process.env[name]; // never the machine's own
